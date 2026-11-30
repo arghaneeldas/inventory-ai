@@ -17,6 +17,9 @@ split:
 forecast:
   horizon: 28
   quantiles: [0.1, 0.5, 0.9]
+  train_start: 1100
+  horizon_shifts: [7, 14, 21, 28]
+  backtest_origins: [1773, 1801, 1829, 1857]
 inventory:
   holding_rate_annual: 0.25
   order_cost: 50.0
