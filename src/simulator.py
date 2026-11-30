@@ -227,7 +227,9 @@ def simulate(
     stockout_log = np.zeros((item_count, eval_day_count), dtype=np.int8)
     on_hand_log = np.zeros_like(served_log)
     position_log = np.zeros_like(served_log)
+    pending_log = np.zeros_like(served_log)
     arrivals_log = np.zeros_like(served_log)
+    price_log = np.zeros_like(served_log)
     order_log = np.zeros_like(served_log)
     lead_log = np.full_like(served_log, np.nan, dtype=np.float32)
     cover_log = np.zeros_like(served_log)
@@ -312,7 +314,9 @@ def simulate(
             stockout_log[:, eval_index] = lost > 0
             on_hand_log[:, eval_index] = on_hand
             position_log[:, eval_index] = inventory_position
+            pending_log[:, eval_index] = pending_quantity
             arrivals_log[:, eval_index] = arrivals
+            price_log[:, eval_index] = price
             order_log[:, eval_index] = ordered_quantity
             lead_log[order_rows, eval_index] = sampled_lead[order_rows]
             cover_log[:, eval_index] = days_cover
@@ -339,10 +343,12 @@ def simulate(
         "stockout": flatten_item_day(stockout_log),
         "on_hand": flatten_item_day(on_hand_log),
         "inventory_position": flatten_item_day(position_log),
+        "pending_quantity": flatten_item_day(pending_log),
         "arrivals": flatten_item_day(arrivals_log),
         "order_qty": flatten_item_day(order_log),
         "lead_time": flatten_item_day(lead_log),
         "shipping_mode": np.tile(item_modes, eval_day_count),
+        "price": flatten_item_day(price_log),
         "days_of_cover": flatten_item_day(cover_log),
         "holding_cost": flatten_item_day(holding_log),
         "ordering_cost": flatten_item_day(ordering_log),

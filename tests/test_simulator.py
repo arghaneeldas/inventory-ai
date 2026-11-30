@@ -47,6 +47,8 @@ def test_zero_demand_has_no_stockouts(monkeypatch) -> None:
     )
 
     assert daily["stockout"].sum() == 0
+    assert "pending_quantity" in daily
+    assert (daily["inventory_position"] >= daily["on_hand"]).all()
     assert summary.loc[summary["id"] == "TOTAL", "fill_rate"].iloc[0] == 1.0
 
 
