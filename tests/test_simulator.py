@@ -141,3 +141,43 @@ def test_prepared_totals_match_full_simulator_total_row(monkeypatch) -> None:
     np.testing.assert_allclose(actual[1], expected["fill_rate"], rtol=1e-6)
     assert actual[2] == expected["stockout_days"]
     np.testing.assert_allclose(actual[3], expected["average_on_hand"], rtol=1e-6)
+
+
+def test_simulate_uses_supplied_shipping_artifacts_without_loading_dataco(monkeypatch) -> None:
+    def reject_raw_shipping(*args, **kwargs):
+        raise AssertionError("raw DataCo data should not be loaded")
+
+    monkeypatch.setattr(simulator, "load_shipping_data", reject_raw_shipping)
+    monkeypatch.setattr(simulator, "assign_shipping_mode", reject_raw_shipping)
+    policy = pd.DataFrame([{
+        "id": "ITEM_1",
+        "d_bar": 1.0,
+        "L": 2.0,
+        "ROP": 1.0,
+        "EOQ": 3,
+        "Q": 3,
+    }])
+    shipping = pd.DataFrame({
+        "Shipping Mode": ["Standard Class"],
+        "Days for shipping (real)": [2],
+    })
+    config = {
+        "inventory": {
+            "holding_rate_annual": 0.25,
+            "order_cost": 5.0,
+            "stockout_penalty_margin": 0.30,
+        },
+    }
+
+    daily, summary = simulator.simulate(
+        policy,
+        _demand([1.0, 0.0, 3.0]),
+        (10, 12),
+        np.random.default_rng(42),
+        config=config,
+        shipping_data=shipping,
+        item_shipping_modes={"ITEM_1": "Standard Class"},
+    )
+
+    assert len(daily) == 3
+    assert summary.loc[summary["id"] == "TOTAL", "demand"].iloc[0] == 4.0

@@ -2,6 +2,7 @@
 
 import logging
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
@@ -115,6 +116,12 @@ def prepare_sim_context(
         )
         for mode, group in shipping.groupby("Shipping Mode", observed=True)
     }
+    missing_lead_modes = set(item_modes).difference(lead_time_values)
+    if missing_lead_modes:
+        raise ValueError(
+            "No lead-time observations for shipping modes: "
+            + ", ".join(sorted(missing_lead_modes))
+        )
 
     lead_samples = np.empty(
         (len(seed_values), item_count, LEAD_TIME_SAMPLES_PER_ITEM),
@@ -331,6 +338,8 @@ def simulate(
     demand_spike_pct: float = 0.0,
     extra_supplier_delay_days: int = 0,
     config: dict | None = None,
+    shipping_data: pd.DataFrame | None = None,
+    item_shipping_modes: Mapping[str, str] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Simulate all items with vectorized state updates and a 28-day warm-up."""
     started = time.perf_counter()
@@ -394,23 +403,44 @@ def simulate(
         ]
     np.nan_to_num(price_matrix, copy=False, nan=0.0)
 
-    shipping = load_shipping_data(project_config)
+    shipping = (
+        shipping_data.copy()
+        if shipping_data is not None
+        else load_shipping_data(project_config)
+    )
+    required_shipping = {"Shipping Mode", "Days for shipping (real)"}
+    missing_shipping = required_shipping.difference(shipping.columns)
+    if missing_shipping:
+        raise ValueError(
+            f"shipping_data missing columns: {sorted(missing_shipping)}"
+        )
     mode_frequencies = shipping["Shipping Mode"].value_counts(normalize=True)
-    if "item_id" in demand_df.columns:
-        item_names = (
-            demand_df[["id", "item_id"]]
-            .drop_duplicates("id")
-            .set_index("id")["item_id"]
+    if item_shipping_modes is not None:
+        missing_modes = set(map(str, item_ids)).difference(item_shipping_modes)
+        if missing_modes:
+            raise ValueError(
+                f"item_shipping_modes missing item IDs: {sorted(missing_modes)[:5]}"
+            )
+        item_modes = np.array(
+            [item_shipping_modes[str(item_id)] for item_id in item_ids],
+            dtype=object,
         )
     else:
-        item_names = pd.Series(item_ids, index=item_ids)
-    item_modes = np.array([
-        assign_shipping_mode(
-            str(item_names.get(item_id, item_id)),
-            mode_frequencies,
-        )
-        for item_id in item_ids
-    ], dtype=object)
+        if "item_id" in demand_df.columns:
+            item_names = (
+                demand_df[["id", "item_id"]]
+                .drop_duplicates("id")
+                .set_index("id")["item_id"]
+            )
+        else:
+            item_names = pd.Series(item_ids, index=item_ids)
+        item_modes = np.array([
+            assign_shipping_mode(
+                str(item_names.get(item_id, item_id)),
+                mode_frequencies,
+            )
+            for item_id in item_ids
+        ], dtype=object)
     lead_time_values = {
         mode: np.maximum(
             group["Days for shipping (real)"].to_numpy(dtype=np.int16),
