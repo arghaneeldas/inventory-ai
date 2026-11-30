@@ -20,6 +20,8 @@ def _patch_external_lead_time(monkeypatch) -> None:
         "assign_shipping_mode",
         lambda item_id, frequencies: "Standard Class",
     )
+
+
 def _demand(sales: list[float]) -> pd.DataFrame:
     return pd.DataFrame({
         "id": ["ITEM_1"] * len(sales),
@@ -87,3 +89,55 @@ def test_policy_as_of_day_precedes_evaluation_window(monkeypatch) -> None:
     )
 
     assert captured["as_of_day"] == 11
+
+
+def test_prepared_totals_match_full_simulator_total_row(monkeypatch) -> None:
+    _patch_external_lead_time(monkeypatch)
+    demand = _demand([1.0, 0.0, 3.0])
+    policy = pd.DataFrame([{
+        "id": "ITEM_1",
+        "d_bar": 1.0,
+        "L": 2.0,
+        "ROP": 2.0,
+        "EOQ": 3,
+        "Q": 3,
+    }])
+    context = simulator.prepare_sim_context(
+        demand,
+        (10, 12),
+        [42],
+        {
+            "inventory": {
+                "holding_rate_annual": 0.25,
+                "order_cost": 5.0,
+                "stockout_penalty_margin": 0.30,
+            },
+        },
+    )
+
+    daily, summary = simulator.simulate(
+        policy,
+        demand,
+        (10, 12),
+        np.random.default_rng(42),
+        config={
+            "inventory": {
+                "holding_rate_annual": 0.25,
+                "order_cost": 5.0,
+                "stockout_penalty_margin": 0.30,
+            },
+        },
+    )
+    del daily
+    expected = summary.loc[summary["id"] == "TOTAL"].iloc[0]
+    actual = simulator.simulate_totals(
+        context,
+        policy["ROP"].to_numpy(),
+        policy["Q"].to_numpy(),
+        0,
+    )
+
+    np.testing.assert_allclose(actual[0], expected["total_cost"], rtol=1e-6)
+    np.testing.assert_allclose(actual[1], expected["fill_rate"], rtol=1e-6)
+    assert actual[2] == expected["stockout_days"]
+    np.testing.assert_allclose(actual[3], expected["average_on_hand"], rtol=1e-6)

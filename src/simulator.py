@@ -2,6 +2,7 @@
 
 import logging
 import time
+from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
@@ -15,6 +16,239 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 LOGGER = logging.getLogger(__name__)
 LEAD_TIME_SAMPLES_PER_ITEM = 256
 WARMUP_DAYS = 28
+_TOTALS_RUNTIME_LOGGED = False
+
+
+@dataclass(frozen=True)
+class SimContext:
+    """Prepared matrices and sampled lead times shared across policy evaluations."""
+
+    item_ids: np.ndarray
+    demand_matrix: np.ndarray
+    price_matrix: np.ndarray
+    lead_samples: np.ndarray
+    simulation_days: np.ndarray
+    start_day: int
+    end_day: int
+    warmup_count: int
+    holding_rate: float
+    order_cost: float
+    stockout_margin: float
+    seeds: tuple[int, ...]
+
+
+def prepare_sim_context(
+    demand_df: pd.DataFrame,
+    window: tuple[int, int],
+    seeds: list[int] | tuple[int, ...],
+    config: dict | None = None,
+) -> SimContext:
+    """Prepare demand, prices, shipping modes, and per-seed lead-time samples once."""
+    started = time.perf_counter()
+    start_day, end_day = map(int, window)
+    if start_day > end_day:
+        raise ValueError("window start must be <= window end")
+    seed_values = tuple(int(seed) for seed in seeds)
+    if not seed_values or len(set(seed_values)) != len(seed_values):
+        raise ValueError("seeds must be a non-empty sequence of unique integers")
+
+    required = {"id", "d_num", "sales", "sell_price"}
+    missing = required.difference(demand_df.columns)
+    if missing:
+        raise ValueError(f"demand_df missing {sorted(missing)}")
+    project_config = config or load_config()
+    history_start = start_day - WARMUP_DAYS
+    simulation_days = np.arange(history_start, end_day + 1, dtype=np.int32)
+    day_count = len(simulation_days)
+    warmup_count = start_day - history_start
+    item_ids = demand_df["id"].astype(str).drop_duplicates().to_numpy(dtype=object)
+    item_count = len(item_ids)
+    if item_count == 0:
+        raise ValueError("No items were supplied in demand_df")
+    item_positions = {item_id: position for position, item_id in enumerate(item_ids)}
+
+    demand_matrix = np.zeros((item_count, day_count), dtype=np.float32)
+    price_matrix = np.full((item_count, day_count), np.nan, dtype=np.float32)
+    observations = demand_df.loc[
+        demand_df["d_num"].between(history_start, end_day),
+        ["id", "d_num", "sales", "sell_price"],
+    ].copy()
+    observations["id"] = observations["id"].astype(str)
+    observations["item_position"] = observations["id"].map(item_positions)
+    observations = observations.dropna(subset=["item_position"])
+    row_indices = observations["item_position"].to_numpy(dtype=np.int32)
+    day_indices = observations["d_num"].to_numpy(dtype=np.int32) - history_start
+    demand_matrix[row_indices, day_indices] = observations["sales"].to_numpy(
+        dtype=np.float32
+    )
+    price_matrix[row_indices, day_indices] = observations["sell_price"].to_numpy(
+        dtype=np.float32
+    )
+    for day_index in range(1, day_count):
+        missing_price = np.isnan(price_matrix[:, day_index])
+        price_matrix[missing_price, day_index] = price_matrix[
+            missing_price, day_index - 1
+        ]
+    np.nan_to_num(price_matrix, copy=False, nan=0.0)
+
+    shipping = load_shipping_data(project_config)
+    mode_frequencies = shipping["Shipping Mode"].value_counts(normalize=True)
+    if "item_id" in demand_df.columns:
+        item_names = (
+            demand_df[["id", "item_id"]]
+            .drop_duplicates("id")
+            .set_index("id")["item_id"]
+        )
+    else:
+        item_names = pd.Series(item_ids, index=item_ids)
+    item_modes = np.array([
+        assign_shipping_mode(
+            str(item_names.get(item_id, item_id)),
+            mode_frequencies,
+        )
+        for item_id in item_ids
+    ], dtype=object)
+    lead_time_values = {
+        mode: np.maximum(
+            group["Days for shipping (real)"].to_numpy(dtype=np.int16),
+            1,
+        )
+        for mode, group in shipping.groupby("Shipping Mode", observed=True)
+    }
+
+    lead_samples = np.empty(
+        (len(seed_values), item_count, LEAD_TIME_SAMPLES_PER_ITEM),
+        dtype=np.int16,
+    )
+    for seed_index, seed in enumerate(seed_values):
+        rng = np.random.default_rng(seed)
+        for mode, values in lead_time_values.items():
+            mode_items = np.flatnonzero(item_modes == mode)
+            if len(mode_items):
+                lead_samples[seed_index, mode_items] = rng.choice(
+                    values,
+                    size=(len(mode_items), LEAD_TIME_SAMPLES_PER_ITEM),
+                    replace=True,
+                )
+
+    inventory = project_config["inventory"]
+    context = SimContext(
+        item_ids=item_ids,
+        demand_matrix=demand_matrix,
+        price_matrix=price_matrix,
+        lead_samples=lead_samples,
+        simulation_days=simulation_days,
+        start_day=start_day,
+        end_day=end_day,
+        warmup_count=warmup_count,
+        holding_rate=float(inventory["holding_rate_annual"]),
+        order_cost=float(inventory["order_cost"]),
+        stockout_margin=float(inventory["stockout_penalty_margin"]),
+        seeds=seed_values,
+    )
+    LOGGER.info(
+        "Prepared simulation context: %d items x %d days, %d seeds in %.3f seconds",
+        item_count,
+        end_day - start_day + 1,
+        len(seed_values),
+        time.perf_counter() - started,
+    )
+    return context
+
+
+def simulate_totals(
+    context: SimContext,
+    rop: np.ndarray,
+    q: np.ndarray,
+    seed_index: int,
+) -> tuple[float, float, int, float]:
+    """Run a numpy-only simulation and return cost, fill, stockout days, and inventory."""
+    global _TOTALS_RUNTIME_LOGGED
+    started = time.perf_counter()
+    if seed_index < 0 or seed_index >= len(context.seeds):
+        raise IndexError(f"seed_index out of range: {seed_index}")
+    item_count = len(context.item_ids)
+    reorder_point = np.asarray(rop, dtype=np.float32)
+    order_quantity = np.asarray(q, dtype=np.int32)
+    if reorder_point.shape != (item_count,) or order_quantity.shape != (item_count,):
+        raise ValueError("rop and q must have one value per prepared item")
+    reorder_point = np.maximum(reorder_point, 0.0)
+    order_quantity = np.maximum(order_quantity, 1)
+
+    lead_samples = context.lead_samples[seed_index]
+    max_lead = int(lead_samples.max()) if lead_samples.size else 1
+    day_count = len(context.simulation_days)
+    eval_day_count = context.end_day - context.start_day + 1
+    arrival_schedule = np.zeros(
+        (item_count, day_count + max_lead + 1),
+        dtype=np.float32,
+    )
+    lead_cursor = np.zeros(item_count, dtype=np.int32)
+    on_hand = reorder_point + order_quantity
+    pending_quantity = np.zeros(item_count, dtype=np.float32)
+    total_demand = 0.0
+    total_served = 0.0
+    total_stockout_days = 0
+    total_holding_cost = 0.0
+    total_ordering_cost = 0.0
+    total_penalty_cost = 0.0
+    total_on_hand = 0.0
+
+    for day_index, day in enumerate(context.simulation_days):
+        arrivals = arrival_schedule[:, day_index]
+        on_hand += arrivals
+        pending_quantity -= arrivals
+        day_demand = context.demand_matrix[:, day_index]
+        served = np.minimum(on_hand, day_demand)
+        lost = np.maximum(day_demand - served, 0.0)
+        on_hand -= served
+
+        inventory_position = on_hand + pending_quantity
+        order_rows = np.flatnonzero(inventory_position <= reorder_point)
+        ordered_quantity = np.zeros(item_count, dtype=np.float32)
+        if len(order_rows):
+            sample_indices = (
+                lead_cursor[order_rows] % LEAD_TIME_SAMPLES_PER_ITEM
+            )
+            sampled_lead = lead_samples[order_rows, sample_indices]
+            lead_cursor[order_rows] += 1
+            order_lead = np.maximum(sampled_lead.astype(np.int32), 1)
+            arrivals_on = day_index + order_lead
+            arrival_schedule[order_rows, arrivals_on] += order_quantity[order_rows]
+            pending_quantity[order_rows] += order_quantity[order_rows]
+            ordered_quantity[order_rows] = order_quantity[order_rows]
+
+        if day >= context.start_day:
+            price = context.price_matrix[:, day_index]
+            holding_cost = on_hand * price * context.holding_rate / 365.0
+            penalty_cost = lost * price * context.stockout_margin
+            total_demand += float(np.sum(day_demand, dtype=np.float64))
+            total_served += float(np.sum(served, dtype=np.float64))
+            total_stockout_days += int(np.count_nonzero(lost > 0))
+            total_holding_cost += float(np.sum(holding_cost, dtype=np.float64))
+            total_ordering_cost += (
+                float(np.count_nonzero(ordered_quantity)) * context.order_cost
+            )
+            total_penalty_cost += float(np.sum(penalty_cost, dtype=np.float64))
+            total_on_hand += float(np.sum(on_hand, dtype=np.float64))
+
+    fill_rate = total_served / total_demand if total_demand else 1.0
+    average_inventory = total_on_hand / (item_count * eval_day_count)
+    elapsed = time.perf_counter() - started
+    if not _TOTALS_RUNTIME_LOGGED:
+        LOGGER.info(
+            "simulate_totals: %d items x %d days; runtime=%.3f seconds",
+            item_count,
+            eval_day_count,
+            elapsed,
+        )
+        _TOTALS_RUNTIME_LOGGED = True
+    return (
+        total_holding_cost + total_ordering_cost + total_penalty_cost,
+        fill_rate,
+        total_stockout_days,
+        average_inventory,
+    )
 
 
 def build_policy_for_window(

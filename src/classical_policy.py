@@ -131,6 +131,7 @@ def calculate_classical_policy(
     lead_stats = shipping_data.groupby("Shipping Mode", observed=True).agg(
         mean_lead_time=("Days for shipping (real)", "mean"),
         sigma_lead_time=("Days for shipping (real)", "std"),
+        supplier_delay_risk=("Late_delivery_risk", "mean"),
     )
     demand_stats["L"] = (
         demand_stats["shipping_mode"]
@@ -141,6 +142,9 @@ def calculate_classical_policy(
         demand_stats["shipping_mode"]
         .map(lead_stats["sigma_lead_time"])
         .fillna(0.0)
+    )
+    demand_stats["supplier_delay_risk"] = demand_stats["shipping_mode"].map(
+        lead_stats["supplier_delay_risk"]
     )
     demand_stats["SS"] = [
         safety_stock(
@@ -176,9 +180,28 @@ def calculate_classical_policy(
     ]
 
     policy = demand_stats[
-        ["id", "d_bar", "sigma_d", "L", "SS", "ROP", "EOQ", "Q"]
+        [
+            "id",
+            "d_bar",
+            "sigma_d",
+            "L",
+            "sigma_L",
+            "supplier_delay_risk",
+            "SS",
+            "ROP",
+            "EOQ",
+            "Q",
+        ]
     ].copy()
-    for column in ("d_bar", "sigma_d", "L", "SS", "ROP"):
+    for column in (
+        "d_bar",
+        "sigma_d",
+        "L",
+        "sigma_L",
+        "supplier_delay_risk",
+        "SS",
+        "ROP",
+    ):
         policy[column] = policy[column].astype("float32")
     LOGGER.info("Calculated classical policies for %d items", len(policy))
     LOGGER.info(

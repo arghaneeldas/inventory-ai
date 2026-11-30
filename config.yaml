@@ -32,13 +32,13 @@ risk:
   stockout_window_days: 7
   alert_threshold: 70
 ga:
-  generations: 60
-  population: 30
+  generations: 50
+  population: 24
   parents_mating: 10
   mutation_percent_genes: 20
   z_range: [0.0, 3.0]
-  q_multiplier_range: [0.5, 3.0]
-  fill_rate_penalty: 10000
+  q_days_range: [7, 56]
+  fill_rate_penalty: 1000000
 segmentation:
   window_start: 1340
   window_end: 1703
