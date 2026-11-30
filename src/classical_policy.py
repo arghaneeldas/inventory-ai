@@ -28,6 +28,18 @@ def reorder_point(
     return float(d_bar * lead_time + safety_stock)
 
 
+def safety_stock(
+    d_bar: float,
+    sigma_d: float,
+    lead_time: float,
+    sigma_lead_time: float,
+    z_value: float,
+) -> float:
+    """Include both demand and lead-time variability in safety stock."""
+    variance = lead_time * sigma_d**2 + d_bar**2 * sigma_lead_time**2
+    return float(z_value * np.sqrt(max(variance, 0.0)))
+
+
 def economic_order_quantity(
     d_bar: float,
     mean_price: float,
@@ -44,15 +56,30 @@ def economic_order_quantity(
     )))
 
 
+def capped_order_quantity(
+    eoq: float,
+    d_bar: float,
+    max_days_supply: int,
+) -> int:
+    """Cap EOQ by shelf-life supply while retaining a one-unit minimum."""
+    supply = max(0.0, d_bar) * max_days_supply
+    supply_cap = math.ceil(np.nextafter(supply, -math.inf))
+    return max(1, min(math.ceil(max(0.0, eoq)), supply_cap))
+
+
 def calculate_classical_policy(
     demand_df: pd.DataFrame,
     config: dict | None = None,
+    as_of_day: int | None = None,
     mode_frequencies: pd.Series | None = None,
 ) -> pd.DataFrame:
-    """Calculate per-item ROP and EOQ from observations through train_end."""
+    """Calculate per-item ROP and EOQ from a fixed trailing lookback."""
     project_config = config or load_config()
-    train_end = int(project_config["split"]["train_end"])
     inventory = project_config["inventory"]
+    if as_of_day is None:
+        as_of_day = int(project_config["split"]["train_end"])
+    lookback_days = int(inventory["lookback_days"])
+    lookback_start = int(as_of_day) - lookback_days + 1
     target_service = float(inventory["target_service_level"])
     z_value = float(norm.ppf(target_service))
     frequencies = (
@@ -61,7 +88,9 @@ def calculate_classical_policy(
         else shipping_mode_frequencies(project_config)
     )
 
-    training = demand_df.loc[demand_df["d_num"] <= train_end]
+    training = demand_df.loc[
+        demand_df["d_num"].between(lookback_start, int(as_of_day))
+    ]
     required_columns = {"id", "d_num", "sales", "sell_price"}
     missing = required_columns.difference(training.columns)
     if missing:
@@ -85,20 +114,44 @@ def calculate_classical_policy(
     demand_stats["d_bar"] = demand_stats["d_bar"].fillna(0.0)
     demand_stats["sigma_d"] = demand_stats["sigma_d"].fillna(0.0)
     demand_stats["mean_price"] = demand_stats["mean_price"].fillna(fallback_price)
+    if "item_id" in demand_df.columns:
+        item_names = demand_df[["id", "item_id"]].drop_duplicates("id").set_index("id")[
+            "item_id"
+        ]
+    else:
+        item_names = pd.Series(demand_stats["id"].astype(str).to_numpy(), index=demand_stats["id"])
     demand_stats["shipping_mode"] = demand_stats["id"].map(
-        lambda item_id: assign_shipping_mode(str(item_id), frequencies)
+        lambda item_id: assign_shipping_mode(
+            str(item_names.get(item_id, item_id)),
+            frequencies,
+        )
     )
 
-    lead_stats = (
-        load_shipping_data(project_config)
-        .groupby("Shipping Mode", observed=True)["Days for shipping (real)"]
-        .mean()
+    shipping_data = load_shipping_data(project_config)
+    lead_stats = shipping_data.groupby("Shipping Mode", observed=True).agg(
+        mean_lead_time=("Days for shipping (real)", "mean"),
+        sigma_lead_time=("Days for shipping (real)", "std"),
     )
-    demand_stats["L"] = demand_stats["shipping_mode"].map(lead_stats).round().clip(lower=1)
-
-    demand_stats["SS"] = (
-        z_value * demand_stats["sigma_d"] * np.sqrt(demand_stats["L"])
+    demand_stats["L"] = (
+        demand_stats["shipping_mode"]
+        .map(lead_stats["mean_lead_time"])
+        .clip(lower=1.0)
     )
+    demand_stats["sigma_L"] = (
+        demand_stats["shipping_mode"]
+        .map(lead_stats["sigma_lead_time"])
+        .fillna(0.0)
+    )
+    demand_stats["SS"] = [
+        safety_stock(
+            float(row.d_bar),
+            float(row.sigma_d),
+            float(row.L),
+            float(row.sigma_L),
+            z_value,
+        )
+        for row in demand_stats.itertuples(index=False)
+    ]
     demand_stats["ROP"] = demand_stats.apply(
         lambda row: reorder_point(row["d_bar"], row["L"], row["SS"]),
         axis=1,
@@ -113,17 +166,32 @@ def calculate_classical_policy(
         )
         for row in demand_stats.itertuples(index=False)
     ]
+    demand_stats["Q"] = [
+        capped_order_quantity(
+            float(row.EOQ),
+            float(row.d_bar),
+            int(inventory["max_days_supply"]),
+        )
+        for row in demand_stats.itertuples(index=False)
+    ]
 
-    policy = demand_stats[["id", "d_bar", "sigma_d", "L", "SS", "ROP", "EOQ"]].copy()
+    policy = demand_stats[
+        ["id", "d_bar", "sigma_d", "L", "SS", "ROP", "EOQ", "Q"]
+    ].copy()
     for column in ("d_bar", "sigma_d", "L", "SS", "ROP"):
         policy[column] = policy[column].astype("float32")
     LOGGER.info("Calculated classical policies for %d items", len(policy))
     LOGGER.info(
-        "Service z=%.4f; cold-start items=%d; average ROP=%.2f; average EOQ=%.2f",
+        "As-of day=%d; lookback=d_%d..d_%d; service z=%.4f; cold-start items=%d; "
+        "average ROP=%.2f; average EOQ=%.2f; average Q=%.2f",
+        as_of_day,
+        lookback_start,
+        as_of_day,
         z_value,
         cold_start_count,
         policy["ROP"].mean(),
         policy["EOQ"].mean(),
+        policy["Q"].mean(),
     )
     return policy
 

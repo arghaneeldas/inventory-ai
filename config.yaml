@@ -22,10 +22,12 @@ forecast:
   backtest_origins: [1773, 1801, 1829, 1857]
 inventory:
   holding_rate_annual: 0.25
-  order_cost: 50.0
+  order_cost: 5.0
   stockout_penalty_margin: 0.30
   target_service_level: 0.95
   review_period_days: 1
+  max_days_supply: 28
+  lookback_days: 182
 risk:
   stockout_window_days: 7
   alert_threshold: 70

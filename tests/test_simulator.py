@@ -9,21 +9,17 @@ import src.simulator as simulator
 def _patch_external_lead_time(monkeypatch) -> None:
     monkeypatch.setattr(
         simulator,
-        "shipping_mode_frequencies",
-        lambda config: pd.Series([1.0], index=["Standard Class"]),
+        "load_shipping_data",
+        lambda config: pd.DataFrame({
+            "Shipping Mode": ["Standard Class"],
+            "Days for shipping (real)": [2],
+        }),
     )
     monkeypatch.setattr(
         simulator,
         "assign_shipping_mode",
         lambda item_id, frequencies: "Standard Class",
     )
-    monkeypatch.setattr(
-        simulator,
-        "sample_lead_time",
-        lambda rng, mode=None: 2,
-    )
-
-
 def _demand(sales: list[float]) -> pd.DataFrame:
     return pd.DataFrame({
         "id": ["ITEM_1"] * len(sales),
@@ -72,3 +68,20 @@ def test_infinite_stock_has_fill_rate_one(monkeypatch) -> None:
     )
 
     assert summary.loc[summary["id"] == "TOTAL", "fill_rate"].iloc[0] == 1.0
+
+
+def test_policy_as_of_day_precedes_evaluation_window(monkeypatch) -> None:
+    captured = {}
+    monkeypatch.setattr(
+        simulator,
+        "calculate_classical_policy",
+        lambda demand_df, config, as_of_day: captured.update(as_of_day=as_of_day),
+    )
+
+    simulator.build_policy_for_window(
+        _demand([0.0, 0.0, 0.0]),
+        (12, 20),
+        {"split": {}},
+    )
+
+    assert captured["as_of_day"] == 11
