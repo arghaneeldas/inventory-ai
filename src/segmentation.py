@@ -147,20 +147,51 @@ def _assign_abc_xyz(features: pd.DataFrame, config: dict) -> pd.DataFrame:
     return result
 
 
-def _cluster_name(profile: pd.Series, medians: pd.Series) -> str:
-    """Name a cluster using relative sales velocity and intermittency."""
-    velocity = (
-        "fast"
-        if profile["mean_daily_demand"] >= medians["mean_daily_demand"]
-        else "slow"
-    )
-    intermittent = (
-        profile["pct_zero_days"] >= medians["pct_zero_days"]
-        or profile["cv_weekly_demand"] >= medians["cv_weekly_demand"]
-        or profile["adi"] >= medians["adi"]
-    )
-    stability = "intermittent" if intermittent else "steady"
-    return f"{velocity} {stability}"
+def _name_clusters(profiles: pd.DataFrame) -> dict[int, str]:
+    """Assign profile-based cluster names in the requested priority order."""
+    remaining = set(profiles["cluster"].astype(int))
+    names: dict[int, str] = {}
+    rules = [
+        ("mean_daily_demand", "Top sellers", False),
+        ("mean_price", "Premium mid-sellers", False),
+        ("pct_zero_days", "Rare sellers", False),
+        ("trend_slope", "Declining / erratic", True),
+    ]
+
+    for metric, name, ascending in rules:
+        if not remaining:
+            break
+        candidate = (
+            profiles.loc[profiles["cluster"].isin(remaining)]
+            .sort_values([metric, "cluster"], ascending=[ascending, True])
+            .iloc[0]
+        )
+        cluster = int(candidate["cluster"])
+        names[cluster] = name
+        remaining.remove(cluster)
+
+    if remaining:
+        remainder = (
+            profiles.loc[profiles["cluster"].isin(remaining)]
+            .sort_values(
+                ["mean_daily_demand", "cluster"],
+                ascending=[False, True],
+            )
+        )
+        first_cluster = int(remainder.iloc[0]["cluster"])
+        names[first_cluster] = "Regular sellers"
+        remaining.remove(first_cluster)
+    if remaining:
+        remainder = (
+            profiles.loc[profiles["cluster"].isin(remaining)]
+            .sort_values(
+                ["mean_daily_demand", "cluster"],
+                ascending=[False, True],
+            )
+        )
+        for row in remainder.itertuples(index=False):
+            names[int(row.cluster)] = "Slow movers"
+    return names
 
 
 def _save_plots(
@@ -284,19 +315,9 @@ def segment_items(
         )
         .reset_index()
     )
-    medians = features[SEGMENT_FEATURES].median()
-    name_by_cluster = {
-        int(row.cluster): _cluster_name(pd.Series(row._asdict()), medians)
-        for row in profiles.itertuples(index=False)
-    }
-    used_names: dict[str, int] = {}
-    unique_names = {}
-    for cluster, name in name_by_cluster.items():
-        used_names[name] = used_names.get(name, 0) + 1
-        suffix = used_names[name]
-        unique_names[cluster] = name if suffix == 1 else f"{name} {suffix}"
-    features["cluster_name"] = features["cluster"].map(unique_names)
-    profiles["cluster_name"] = profiles["cluster"].map(unique_names)
+    cluster_names = _name_clusters(profiles)
+    features["cluster_name"] = features["cluster"].map(cluster_names)
+    profiles["cluster_name"] = profiles["cluster"].map(cluster_names)
     cross_tab = pd.crosstab(
         features["abc"],
         features["xyz"],

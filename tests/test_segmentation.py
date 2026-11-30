@@ -3,7 +3,7 @@
 import numpy as np
 import pandas as pd
 
-from src.segmentation import SEGMENT_FEATURES, segment_items
+from src.segmentation import SEGMENT_FEATURES, _name_clusters, segment_items
 
 
 def _frame() -> pd.DataFrame:
@@ -65,3 +65,24 @@ def test_zero_sales_item_is_class_cz_and_future_sales_do_not_change_segments() -
         with_future[["id", "abc", "xyz", *SEGMENT_FEATURES]].reset_index(drop=True),
     )
     assert np.isfinite(segments[SEGMENT_FEATURES].to_numpy()).all()
+
+
+def test_cluster_names_follow_requested_priority() -> None:
+    profiles = pd.DataFrame({
+        "cluster": [0, 1, 2, 3, 4, 5],
+        "mean_daily_demand": [10, 4, 3, 2, 5, 1],
+        "mean_price": [1, 10, 2, 1, 2, 1],
+        "pct_zero_days": [0.1, 0.2, 0.9, 0.3, 0.4, 0.5],
+        "trend_slope": [0.1, 0.2, 0.0, -0.5, 0.3, 0.1],
+    })
+
+    names = _name_clusters(profiles)
+
+    assert names == {
+        0: "Top sellers",
+        1: "Premium mid-sellers",
+        2: "Rare sellers",
+        3: "Declining / erratic",
+        4: "Regular sellers",
+        5: "Slow movers",
+    }
