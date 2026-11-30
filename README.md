@@ -95,8 +95,28 @@ minutes. The stages are:
 6. Tune and evaluate inventory policies with the genetic algorithm.
 7. Build the final report and figures.
 
+The equivalent manual command order is:
+
+```bash
+python -m src.data_prep
+python -m src.eda
+python -m src.features
+python -m src.baselines
+python -m src.forecaster
+python -m src.lead_time
+python -m src.segmentation
+python -m src.classical_policy
+python -m src.simulator
+python -m src.risk_model
+python -m src.fuzzy_risk
+python -m src.knowledge_base
+python -m src.ga_optimizer
+python -m src.evaluate
+```
+
 To run a stage by itself, use its module, for example `python -m src.features`.
-The EDA notebook is available at `notebooks/01_eda.ipynb`.
+The EDA notebook is available at `notebooks/01_eda.ipynb` and can be opened
+with `jupyter notebook notebooks/01_eda.ipynb`.
 
 Run tests with:
 
