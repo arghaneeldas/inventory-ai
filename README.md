@@ -192,3 +192,4 @@ The following is copied from `outputs/tables/final_results.md`.
 
 See [outputs/tables/limitations.md](outputs/tables/limitations.md) for the
 generated limitations summary.
+# inventory-ai
