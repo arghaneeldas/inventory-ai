@@ -1,3 +1,39 @@
+# Supply chain management with DataCo
+
+Find which shipping modes miss their targets and download the delayed orders for review.
+Filter by region and shipping mode to see order volume, units, net sales and late deliveries.
+
+## Run the dashboard
+
+From the repository root with Python 3.11 or 3.12:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install "streamlit>=1.40" "pandas>=2"
+python -m streamlit run app/dashboard.py
+```
+
+Use the original [DataCo dataset](https://data.mendeley.com/datasets/8gx2fvg2k6/5).
+Upload DataCoSupplyChainDataset.csv in the sidebar or save it under
+`data/raw/dataco/` for automatic loading. Keep the raw data out of Git.
+This dashboard runs without M5, model training or saved results.
+
+## How to read the numbers
+
+Each order counts once, even when it contains several products. Units and net sales
+sum the quantities and discounted item totals. Cancelled shipments are excluded.
+A late order took more shipping days than scheduled. Compare the late percentage
+to judge reliability and the late count to prioritize reviews. The download
+contains all matching late orders, longest delays first.
+
+The data is historical. The dashboard cannot track live shipments or current stock.
+
+---
+
+<details>
+<summary>Optional advanced project — M5 inventory forecasting and simulation</summary>
+
 # Inventory AI: Forecasting, Risk, and Replenishment
 
 This project combines M5 retail sales forecasting, simulated stock-out risk
@@ -129,7 +165,7 @@ pytest -q
 After generating the saved artifacts, run:
 
 ```bash
-streamlit run app/dashboard.py
+streamlit run app/advanced.py
 ```
 
 The dashboard reads saved tables, figures, and processed Parquet files. Its
@@ -193,3 +229,6 @@ The following is copied from `outputs/tables/final_results.md`.
 See [outputs/tables/limitations.md](outputs/tables/limitations.md) for the
 generated limitations summary.
 # inventory-ai
+
+
+</details>
