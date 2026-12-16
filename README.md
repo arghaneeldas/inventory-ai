@@ -1,7 +1,10 @@
-# Supply chain management with DataCo
+# Supply chain management
 
-Find which shipping modes miss their targets and download the delayed orders for review.
-Filter by region and shipping mode to see order volume, units, net sales and late deliveries.
+Follow orders from receipt to delivery. Choose a region or view all regions.
+
+1. **Orders** — See how many were received, cancelled and shipped.
+2. **Products** — Identify the five categories with the most units shipped.
+3. **Delivery** — Compare on-time and late orders. Expand the details to review delays.
 
 ## Run the dashboard
 
@@ -19,17 +22,14 @@ Upload DataCoSupplyChainDataset.csv in the sidebar or save it under
 `data/raw/dataco/` for automatic loading. Keep the raw data out of Git.
 This dashboard runs without M5, model training or saved results.
 
-## How to read the numbers
+## How to explain the numbers
 
-Each order counts once, even when it contains several products. Units and net sales
-sum the quantities and discounted item totals. Cancelled shipments are excluded.
-A late order took more shipping days than scheduled. Compare the late percentage
-to judge reliability and the late count to prioritize reviews. The download
-contains all matching late orders, longest delays first.
+An order with three products counts as one order. For product demand, we add up
+the quantity of each product. We treat non-cancelled shipments as shipped.
+If shipping took five days and the plan was three, the order was two days late.
 
-The data is historical. The dashboard cannot track live shipments or current stock.
-
----
+The suggested shipping mode has the most delays by count. High volume can contribute
+to that count. These historical records do not show current warehouse stock.
 
 <details>
 <summary>Optional advanced project — M5 inventory forecasting and simulation</summary>
