@@ -107,53 +107,257 @@ def _plot_forecast(forecast: pd.DataFrame) -> go.Figure:
         yaxis_title="Sales",
         hovermode="x unified",
         legend={"orientation": "h", "y": 1.12},
+        template="plotly_white",
+        paper_bgcolor="white",
+        plot_bgcolor="white",
+        font={"color": "#344054", "family": "Inter, sans-serif"},
+        margin={"l": 16, "r": 16, "t": 64, "b": 16},
     )
     return figure
 
 
+def _apply_dashboard_style() -> None:
+    st.markdown(
+        """
+        <style>
+        .stApp {
+            background: #f3f6fa;
+            color: #172033;
+        }
+        .block-container {
+            max-width: 1600px;
+            padding: 2rem 2.5rem 3rem;
+        }
+        section[data-testid="stSidebar"] {
+            background: #0c152a;
+            border-right: 1px solid #1e2a41;
+        }
+        section[data-testid="stSidebar"] > div {
+            background: #0c152a;
+        }
+        section[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] p,
+        section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] {
+            color: #a9b5ca;
+        }
+        .dashboard-brand {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin: 0.3rem 0 2rem;
+            color: #f8fafc;
+            font-weight: 700;
+            font-size: 1.05rem;
+        }
+        .dashboard-brand-mark {
+            display: grid;
+            place-items: center;
+            width: 38px;
+            height: 38px;
+            border-radius: 11px;
+            color: white;
+            background: linear-gradient(135deg, #536dfe, #8b5cf6);
+            font-size: 0.85rem;
+        }
+        .dashboard-brand small {
+            display: block;
+            margin-top: 2px;
+            color: #98a6bf;
+            font-size: 0.69rem;
+            font-weight: 400;
+        }
+        section[data-testid="stSidebar"] [data-testid="stRadio"] label {
+            padding: 0.55rem 0.7rem;
+            border-radius: 9px;
+            color: #c3ccdc;
+        }
+        section[data-testid="stSidebar"] [data-testid="stRadio"] label:has(input:checked) {
+            background: #4338ca;
+            color: white;
+        }
+        section[data-testid="stSidebar"] [data-testid="stRadio"] label:hover {
+            background: #1b2942;
+            color: white;
+        }
+        .dashboard-nav-label {
+            margin: 0 0 0.45rem 0.65rem;
+            color: #71809a;
+            font-size: 0.66rem;
+            font-weight: 700;
+            letter-spacing: 0.12em;
+        }
+        .dashboard-header {
+            margin-bottom: 1.35rem;
+        }
+        .dashboard-header h1 {
+            margin: 0;
+            color: #172033;
+            font-size: 1.8rem;
+            font-weight: 700;
+            letter-spacing: -0.035em;
+        }
+        .dashboard-header p {
+            margin: 0.35rem 0 0;
+            color: #667085;
+            font-size: 0.92rem;
+        }
+        [data-testid="stMetric"] {
+            height: 100%;
+            padding: 1rem 1.1rem;
+            border: 1px solid #e7ecf3;
+            border-radius: 12px;
+            background: white;
+            box-shadow: 0 2px 8px rgba(16, 24, 40, 0.035);
+        }
+        [data-testid="stMetricLabel"] {
+            color: #667085;
+        }
+        [data-testid="stMetricValue"] {
+            color: #172033;
+        }
+        [data-testid="stPlotlyChart"],
+        [data-testid="stImage"] {
+            border-radius: 12px;
+        }
+        [data-testid="stDataFrame"] {
+            border: 1px solid #e7ecf3;
+            border-radius: 11px;
+            overflow: hidden;
+        }
+        div.stButton > button,
+        div.stDownloadButton > button {
+            border: 0;
+            border-radius: 8px;
+            background: #4f46e5;
+            color: white;
+            font-weight: 600;
+        }
+        div.stButton > button:hover,
+        div.stDownloadButton > button:hover {
+            border: 0;
+            background: #4338ca;
+            color: white;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def _render_overview(
     forecast_metrics: pd.DataFrame,
-    risk_metrics: pd.DataFrame,
     policies: pd.DataFrame,
     recommendations: pd.DataFrame,
+    forecasts: pd.DataFrame,
 ) -> None:
     lgbm_wape = _metric_value(forecast_metrics, "LightGBM", "daily_wape")
     ma28_wape = _metric_value(forecast_metrics, "MA28", "daily_wape")
-    hybrid_pr_auc = _metric_value(risk_metrics, "Hybrid fuzzy", "pr_auc")
-    best_policy = policies.loc[policies["total_cost_mean"].idxmin()]
     classical = policies.loc[policies["policy"] == "Classical"].iloc[0]
+    best_cost_policy = policies.loc[policies["total_cost_mean"].idxmin()]
+    best_fill_policy = policies.loc[policies["fill_rate_mean"].idxmax()]
+    critical_count = int(recommendations["risk_label"].eq("CRITICAL").sum())
+    high_count = int(recommendations["risk_label"].eq("HIGH").sum())
     alert_rows = (
         recommendations["risk_label"].isin(["HIGH", "CRITICAL"])
         | recommendations["actions"].fillna("").str.contains(r"\bAlert\b", regex=True)
     )
-    alert_count = int(alert_rows.sum())
 
+    st.subheader("Store inventory snapshot")
     columns = st.columns(4)
     columns[0].metric(
-        "LightGBM WAPE vs MA28",
+        "LightGBM forecast WAPE",
         f"{lgbm_wape:.3f}",
-        f"{ma28_wape - lgbm_wape:.3f} lower",
+        f"{ma28_wape - lgbm_wape:.3f} better than MA28",
     )
-    columns[1].metric("Hybrid fuzzy PR-AUC", f"{hybrid_pr_auc:.3f}")
     columns[2].metric(
-        f"{best_policy['policy']} fill rate",
-        f"{best_policy['fill_rate_mean']:.1%}",
-        f"{best_policy['total_cost_mean'] - classical['total_cost_mean']:,.0f} cost vs Classical",
+        f"{best_fill_policy['policy']} fill rate",
+        f"{best_fill_policy['fill_rate_mean']:.1%}",
+        f"{best_fill_policy['fill_rate_mean'] - classical['fill_rate_mean']:+.1%} vs Classical",
     )
-    columns[3].metric("Alerts today", f"{alert_count:,}")
+    columns[1].metric(
+        f"{best_cost_policy['policy']} total cost",
+        f"${best_cost_policy['total_cost_mean']:,.0f}",
+        f"{(best_cost_policy['total_cost_mean'] / classical['total_cost_mean'] - 1):+.1%} vs Classical",
+        delta_color="inverse",
+    )
+    columns[3].metric(
+        "Critical stock-out alerts",
+        f"{critical_count:,}",
+        f"{high_count:,} additional high-risk items",
+        delta_color="inverse",
+    )
     st.caption(
-        f"Best policy total cost: {best_policy['total_cost_mean']:,.2f}; "
-        f"Classical total cost: {classical['total_cost_mean']:,.2f}."
+        "Inventory and policy outcomes are simulated from the CA_1 / FOODS_3 sample; "
+        "they are not live or observed on-hand stock."
     )
+
+    top_alerts = recommendations.loc[alert_rows].sort_values(
+        "risk_score", ascending=False
+    )
+    if not top_alerts.empty:
+        highest = top_alerts.iloc[0]
+        actions = [
+            action.strip()
+            for action in str(highest["actions"]).split(";")
+            if action.strip()
+        ]
+        next_action = ", ".join(actions) if actions else "Review item risk"
+        st.info(
+            f"Highest priority: **{highest['id']}** is rated "
+            f"**{highest['risk_label']}** ({float(highest['risk_score']):.1f}/100). "
+            f"Recommended action: {next_action}."
+        )
+
+    forecast_ids = set(forecasts["id"].astype(str))
+    default_item = next(
+        (item_id for item_id in top_alerts["id"].astype(str) if item_id in forecast_ids),
+        sorted(forecast_ids)[0],
+    )
+    forecast_items = sorted(forecast_ids)
+    forecast_col, alert_col = st.columns([1.7, 1])
+    with forecast_col, st.container(border=True):
+        st.subheader("Demand forecast")
+        item_id = st.selectbox(
+            "Store item",
+            forecast_items,
+            index=forecast_items.index(default_item),
+            key="overview_forecast_item",
+        )
+        item_forecast = forecasts.loc[forecasts["id"].astype(str) == item_id]
+        st.plotly_chart(_plot_forecast(item_forecast), width="stretch")
+    with alert_col, st.container(border=True):
+        st.subheader("Priority stock-out alerts")
+        alert_columns = ["id", "risk_score", "risk_label", "cluster_name", "actions"]
+        st.dataframe(
+            top_alerts[alert_columns].head(8),
+            width="stretch",
+            hide_index=True,
+        )
+        st.caption(
+            f"{critical_count:,} critical and {high_count:,} high-risk items "
+            "have saved recommendations."
+        )
 
 
 def _render_forecast(
     forecasts: pd.DataFrame,
+    forecast_metrics: pd.DataFrame,
 ) -> None:
     item_ids = sorted(forecasts["id"].astype(str).unique())
     item_id = st.selectbox("Forecast item", item_ids, key="forecast_item")
     frame = forecasts.loc[forecasts["id"].astype(str) == item_id]
     st.plotly_chart(_plot_forecast(frame), width="stretch")
+    st.subheader("Forecast model performance")
+    st.dataframe(
+        forecast_metrics.style.format({
+            "daily_wape": "{:.3f}",
+            "rmse": "{:.3f}",
+            "weekly_total_wape": "{:.3f}",
+            "bias": "{:.3f}",
+            "q10_q90_coverage": "{:.1%}",
+        }),
+        width="stretch",
+        hide_index=True,
+    )
     importance_col, shap_col = st.columns(2)
     with importance_col:
         st.subheader("Feature importance")
@@ -180,7 +384,24 @@ def _risk_style(row: pd.Series) -> list[str]:
     ]
 
 
-def _render_risk(recommendations: pd.DataFrame) -> None:
+def _render_risk(
+    recommendations: pd.DataFrame,
+    risk_metrics: pd.DataFrame,
+) -> None:
+    st.subheader("Stock-out model performance")
+    model_columns = ["model", "alert_rate", "precision", "recall", "f1", "pr_auc"]
+    st.dataframe(
+        risk_metrics[model_columns].style.format({
+            "alert_rate": "{:.1%}",
+            "precision": "{:.3f}",
+            "recall": "{:.3f}",
+            "f1": "{:.3f}",
+            "pr_auc": "{:.3f}",
+        }),
+        width="stretch",
+        hide_index=True,
+    )
+    st.subheader("Item risk and recommended action")
     frame = recommendations.sort_values("risk_score", ascending=False).reset_index(drop=True)
     styled = frame.style.apply(_risk_style, axis=1)
     st.dataframe(styled, width="stretch", hide_index=True)
@@ -515,14 +736,141 @@ def _render_eda() -> None:
                 st.image(load_figure(filename), caption=caption, width="stretch")
 
 
+SHOP_DATA = Path(__file__).resolve().parents[1] / "data/raw/dataco/DataCoSupplyChainDataset.csv"
+FIELDS = ["Order Id", "Product Name", "Order Item Quantity", "Delivery Status",
+          "Days for shipping (real)", "Days for shipment (scheduled)"]
+
+
+@st.cache_data
+def load_sales(source, modified):
+    return pd.read_csv(source, encoding="latin1", usecols=FIELDS)
+
+
+def _render_shop():
+    with st.expander("Choose a DataCo CSV", expanded=not SHOP_DATA.exists()):
+        upload = st.file_uploader("DataCoSupplyChainDataset.csv", type="csv")
+    if not upload and not SHOP_DATA.exists():
+        return
+    try:
+        data = load_sales(upload, None) if upload else load_sales(SHOP_DATA, SHOP_DATA.stat().st_mtime)
+    except ValueError:
+        st.error("Use the original DataCo CSV with its column headings.")
+        return
+
+    items = data[data["Delivery Status"] != "Shipping canceled"]
+    if items.empty:
+        st.info("No non-cancelled orders found.")
+        return
+
+    # Count each order once, even when it contains several products.
+    orders = items.drop_duplicates("Order Id")
+    delay = orders["Days for shipping (real)"] - orders["Days for shipment (scheduled)"]
+    units = items.groupby("Product Name")["Order Item Quantity"].sum().sort_values(ascending=False)
+
+    a, b, c = st.columns(3)
+    a.metric("Orders", f"{len(orders):,}")
+    b.metric("Units shipped", f"{units.sum():,}")
+    c.metric("Late orders", f"{(delay > 0).sum():,}")
+    st.caption("Cancelled orders are excluded. Late orders took longer than scheduled.")
+    with st.expander("Review late orders"):
+        late = orders[["Order Id"]].assign(**{"Days late": delay})
+        st.dataframe(late[delay > 0].sort_values("Days late", ascending=False), hide_index=True)
+
+    st.subheader("Top five products by units shipped")
+    st.dataframe(units.head(5).to_frame("Units shipped").rename_axis("Product"))
+
+    st.subheader("Restocking · How much should I order?")
+    st.caption("Enter your own stock counts. The dataset has no live stock levels.")
+    product = st.selectbox("Product", units.index)
+    st.write(f"{units[product]:,} units shipped in the dataset.")
+    left, right = st.columns(2)
+    stock = left.number_input("In stock", min_value=0, value=None, step=1, key="stock-" + product)
+    target = right.number_input("Stock you want", min_value=0, value=None, step=1, key="target-" + product)
+    if stock is not None and target is not None:
+        if target > stock:
+            st.success(f"Order {target - stock:,} more units of {product}.")
+        else:
+            st.success("You have enough stock.")
+
+
+
 def main() -> None:
     st.set_page_config(
         page_title="Inventory AI Dashboard",
         page_icon="📦",
         layout="wide",
     )
-    st.title("Inventory AI — Forecast, Risk & Replenishment")
-    st.caption("Dashboard reads saved outputs; only What-if invokes the simulator.")
+    _apply_dashboard_style()
+
+    sections = {
+        "Executive Overview": (
+            "Inventory Control Tower",
+            "Forecast performance, stock-out risk, and replenishment outcomes at a glance.",
+        ),
+        "Shop Supply": (
+            "Shop Supply",
+            "Review orders, check delivery delays and plan restocking using DataCo sales.",
+        ),
+        "Demand Forecasting AI": (
+            "Demand Forecasting AI",
+            "Explore item-level demand forecasts, uncertainty bands, and model drivers.",
+        ),
+        "Stock-Out Detection": (
+            "Stock-Out Detection",
+            "Review high-risk items, inspect the rule trace, and prioritize alerts.",
+        ),
+        "Reorder & PO Planner": (
+            "Reorder & PO Planner",
+            "Prioritize replenishment actions and export a ready-to-review reorder list.",
+        ),
+        "What-if Simulator": (
+            "What-if Simulator",
+            "Test how demand, service-level, and supplier-delay changes affect inventory.",
+        ),
+        "Policy Comparison": (
+            "Policy Comparison",
+            "Compare fill rate, cost, and optimization results across inventory policies.",
+        ),
+        "Item Segments": (
+            "Item Segments",
+            "Inspect product clusters and ABC × XYZ demand characteristics.",
+        ),
+        "Data Explorer": (
+            "Data Explorer",
+            "Browse saved demand, seasonality, shipping, and anomaly analysis.",
+        ),
+    }
+    st.sidebar.markdown(
+        """
+        <div class="dashboard-brand">
+            <div class="dashboard-brand-mark">IA</div>
+            <div>Inventory AI<small>Inventory Control Tower</small></div>
+        </div>
+        <div class="dashboard-nav-label">WORKSPACE</div>
+        """,
+        unsafe_allow_html=True,
+    )
+    selected_section = st.sidebar.radio(
+        "Workspace",
+        list(sections),
+        label_visibility="collapsed",
+    )
+    st.sidebar.markdown("---")
+    if selected_section == "Shop Supply":
+        st.sidebar.caption("DataCo · Order history")
+    else:
+        st.sidebar.caption("SAVED PROJECT DATA")
+        st.sidebar.markdown("●  Forecasts, risk scores & policies")
+        st.sidebar.caption("Sample: CA_1 · FOODS_3")
+    title, description = sections[selected_section]
+    st.markdown(
+        f'<div class="dashboard-header"><h1>{title}</h1><p>{description}</p></div>',
+        unsafe_allow_html=True,
+    )
+
+    if selected_section == "Shop Supply":
+        _render_shop()
+        return
 
     forecast_metrics = load_table("forecast_metrics.csv")
     risk_metrics = load_table("risk_metrics.csv")
@@ -534,31 +882,26 @@ def main() -> None:
     policy = load_table("classical_policy.csv")
     daily = load_processed_parquet("classical_simulation_daily.parquet")
 
-    tabs = st.tabs([
-        "Overview",
-        "Forecast",
-        "Risk & alerts",
-        "Reorder list",
-        "What-if",
-        "Policies",
-        "Segments",
-        "EDA",
-    ])
-    with tabs[0]:
-        _render_overview(forecast_metrics, risk_metrics, policies, recommendations)
-    with tabs[1]:
-        _render_forecast(forecasts)
-    with tabs[2]:
-        _render_risk(recommendations)
-    with tabs[3]:
+    if selected_section == "Executive Overview":
+        _render_overview(
+            forecast_metrics,
+            policies,
+            recommendations,
+            forecasts,
+        )
+    elif selected_section == "Demand Forecasting AI":
+        _render_forecast(forecasts, forecast_metrics)
+    elif selected_section == "Stock-Out Detection":
+        _render_risk(recommendations, risk_metrics)
+    elif selected_section == "Reorder & PO Planner":
         _render_reorder_list(recommendations, policy, daily)
-    with tabs[4]:
+    elif selected_section == "What-if Simulator":
         _render_what_if()
-    with tabs[5]:
+    elif selected_section == "Policy Comparison":
         _render_policies(policies)
-    with tabs[6]:
+    elif selected_section == "Item Segments":
         _render_segments(segments, profiles)
-    with tabs[7]:
+    else:
         _render_eda()
 
 
