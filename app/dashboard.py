@@ -1,79 +1,62 @@
-"""Order and shipping performance from the DataCo export."""
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 
 DATA = Path(__file__).resolve().parents[1] / "data/raw/dataco/DataCoSupplyChainDataset.csv"
-COLUMNS = {
-    "Order Id": "Order",
-    "Order Region": "Region",
-    "Shipping Mode": "Mode",
-    "Delivery Status": "Status",
-    "Days for shipping (real)": "Actual",
-    "Days for shipment (scheduled)": "Planned",
-    "Order Item Quantity": "Units",
-    "Category Name": "Category",
-}
+FIELDS = ["Order Id", "Product Name", "Order Item Quantity", "Delivery Status",
+          "Days for shipping (real)", "Days for shipment (scheduled)"]
 
 
 @st.cache_data
-def read_items(source, modified):
-    return pd.read_csv(source, encoding="latin1", usecols=list(COLUMNS)).rename(columns=COLUMNS)
+def load_sales(source, modified):
+    return pd.read_csv(source, encoding="latin1", usecols=FIELDS)
 
 
-st.set_page_config(page_title="Supply chain management")
-st.title("Supply chain management")
-st.caption("DataCo · Historical orders and deliveries")
-if DATA.exists():
-    items = read_items(DATA, DATA.stat().st_mtime)
-else:
-    upload = st.file_uploader("Upload DataCoSupplyChainDataset.csv", type="csv")
-    if not upload:
-        st.stop()
-    try:
-        items = read_items(upload, None)
-    except ValueError:
-        st.error("Choose the original DataCo CSV with all column headings.")
-        st.stop()
-
-region = st.selectbox("Region", ["All regions"] + sorted(items.Region.dropna().unique()))
-if region != "All regions":
-    items = items[items.Region == region]
-
-# One order can contain several products. Count it once for delivery reporting.
-orders = items.drop_duplicates("Order")
-cancelled = orders.Status == "Shipping canceled"
-shipped = orders[~cancelled].copy()
-shipped["Days late"] = shipped.Actual - shipped.Planned
-late = shipped[shipped["Days late"] > 0]
-
-st.subheader("1. What happened to the orders?")
-a, b, c = st.columns(3)
-a.metric("Received", f"{len(orders):,}")
-b.metric("Cancelled", f"{cancelled.sum():,}")
-c.metric("Shipped", f"{len(shipped):,}")
-if shipped.empty:
+st.set_page_config(page_title="Shop supply", page_icon="📦")
+st.title("Shop supply")
+st.caption("Order history from DataCo")
+with st.expander("Choose a DataCo CSV", expanded=not DATA.exists()):
+    upload = st.file_uploader("DataCoSupplyChainDataset.csv", type="csv")
+if not upload and not DATA.exists():
+    st.stop()
+try:
+    data = load_sales(upload, None) if upload else load_sales(DATA, DATA.stat().st_mtime)
+except ValueError:
+    st.error("Use the original DataCo CSV with its column headings.")
     st.stop()
 
-st.subheader("2. What did we ship most?")
-products = items[items.Status != "Shipping canceled"]
-units = products.groupby("Category").Units.sum().nlargest(5)
-st.caption("Top five product categories by units shipped")
-st.dataframe(units.to_frame("Units shipped"))
+items = data[data["Delivery Status"] != "Shipping canceled"]
+if items.empty:
+    st.info("No non-cancelled orders found.")
+    st.stop()
 
-st.subheader("3. Did deliveries arrive on time?")
-a, b = st.columns(2)
-a.metric("On time or early", f"{len(shipped) - len(late):,}")
-b.metric("Late", f"{len(late):,}")
-st.caption("An order is late if shipping took longer than planned.")
-if not late.empty:
-    counts = late.Mode.value_counts()
-    st.info(f"Review {counts.index[0]} first. It had the most late orders ({counts.iloc[0]:,}).")
-    with st.expander("See delayed orders"):
-        report = late.sort_values("Days late", ascending=False)[
-            ["Order", "Region", "Mode", "Planned", "Actual", "Days late"]
-        ]
-        st.caption("Planned and actual shipping times are in days.")
-        st.dataframe(report, hide_index=True)
-        st.download_button("Download CSV", report.to_csv(index=False), "delays.csv")
+# Count each order once, even when it contains several products.
+orders = items.drop_duplicates("Order Id")
+delay = orders["Days for shipping (real)"] - orders["Days for shipment (scheduled)"]
+units = items.groupby("Product Name")["Order Item Quantity"].sum().sort_values(ascending=False)
+
+a, b, c = st.columns(3)
+a.metric("Orders", f"{len(orders):,}")
+b.metric("Units shipped", f"{units.sum():,}")
+c.metric("Late orders", f"{(delay > 0).sum():,}")
+st.caption("Cancelled orders are excluded. Late orders took longer than scheduled.")
+with st.expander("Review late orders"):
+    late = orders[["Order Id"]].assign(**{"Days late": delay})
+    st.dataframe(late[delay > 0].sort_values("Days late", ascending=False), hide_index=True)
+
+st.subheader("Most shipped products")
+st.dataframe(units.head(5).to_frame("Units shipped").rename_axis("Product"))
+
+st.subheader("How much should I order?")
+st.caption("Enter your own stock counts. The dataset has no live stock levels.")
+product = st.selectbox("Product", units.index)
+st.write(f"{units[product]:,} units shipped in the dataset.")
+left, right = st.columns(2)
+stock = left.number_input("In stock", min_value=0, value=None, step=1, key="stock-" + product)
+target = right.number_input("Stock you want", min_value=0, value=None, step=1, key="target-" + product)
+if stock is not None and target is not None:
+    if target > stock:
+        st.success(f"Order {target - stock:,} more units of {product}.")
+    else:
+        st.success("You have enough stock.")

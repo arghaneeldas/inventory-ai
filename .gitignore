@@ -1,7 +1,5 @@
-data/
-outputs/models/
 .venv/
-
 __pycache__/
-*.py[cod]
-.pytest_cache/
+data/
+*.csv
+.streamlit/secrets.toml
