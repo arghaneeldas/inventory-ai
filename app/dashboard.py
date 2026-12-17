@@ -759,6 +759,10 @@ def load_sales(source, modified):
 def _render_shop():
     with st.expander("Choose a DataCo CSV", expanded=not SHOP_DATA.exists()):
         upload = st.file_uploader("DataCoSupplyChainDataset.csv", type="csv")
+    selected_file = upload.getvalue() if upload else None
+    if selected_file != st.session_state.get("chat_file"):
+        st.session_state.pop("shop_messages", None)
+    st.session_state["chat_file"] = selected_file
     if not upload and not SHOP_DATA.exists():
         return
     try:
@@ -817,6 +821,10 @@ def main() -> None:
             "Inventory Control Tower",
             "Forecast performance, stock-out risk, and replenishment outcomes at a glance.",
         ),
+        "AI Chat": (
+            "Inventory Assistant",
+            "Ask about your shop or calculate a restock quantity.",
+        ),
         "Shop Supply": (
             "Shop Supply",
             "Review orders, check delivery delays and plan restocking using DataCo sales.",
@@ -866,7 +874,9 @@ def main() -> None:
         label_visibility="collapsed",
     )
     st.sidebar.markdown("---")
-    if selected_section == "Shop Supply":
+    if selected_section == "AI Chat":
+        st.sidebar.caption("Local chat · No API key required")
+    elif selected_section == "Shop Supply":
         st.sidebar.caption("DataCo · Order history")
     else:
         st.sidebar.caption("SAVED PROJECT DATA")
@@ -880,6 +890,21 @@ def main() -> None:
 
     if selected_section == "Shop Supply":
         _render_shop()
+        return
+    if selected_section == "AI Chat":
+        from io import BytesIO
+        from src.shop_chat import render_chat
+
+        def chat_sales():
+            upload = st.session_state.get("chat_file")
+            try:
+                if upload is not None:
+                    return load_sales(BytesIO(upload), None)
+                return load_sales(SHOP_DATA, SHOP_DATA.stat().st_mtime)
+            except (OSError, ValueError):
+                return None
+
+        render_chat(chat_sales, load_table)
         return
 
     forecast_metrics = load_table("forecast_metrics.csv")
