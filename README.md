@@ -1,7 +1,7 @@
 # Inventory AI: Forecasting, Risk, and Replenishment
 
 This project combines M5 retail sales forecasting, simulated stock-out risk
-analysis, fuzzy and rule-based recommendations, item segmentation, and
+analysis, linear regression and rule-based recommendations, item segmentation, and
 genetic-algorithm inventory optimization. It compares a classical reorder
 policy with optimized policies on a separate policy-evaluation window and
 provides a Streamlit dashboard for exploring saved results.
@@ -9,6 +9,10 @@ provides a Streamlit dashboard for exploring saved results.
 The default sample is the `CA_1` / `FOODS_3` subset of M5. Inventory positions
 are simulated: the source M5 data contains sales and prices, not observed stock
 levels.
+
+## Stock alerts
+
+Linear regression uses inventory, recent demand and supplier information to estimate whether stock runs out within seven days. Training uses simulated days 1100–1513. Missing inputs use training medians. Predictions are clipped to 0–1 and displayed on a 0–100 scale. These scores are not calibrated probabilities. The best F1 cutoff on days 1521–1696 marks high risk. Medium starts at half that cutoff and critical at 1.5 times it. Rules translate the scores into suggested actions. LightGBM remains a separate comparison model.
 
 ## Setup
 
@@ -90,7 +94,7 @@ minutes. The stages are:
 2. Engineer features, score baselines, and fit the forecast models.
 3. Analyze DataCo lead times and segment items.
 4. Calculate classical policies and simulate the policy-evaluation window.
-5. Train the stock-out risk model, score fuzzy risk, and generate knowledge-base
+5. Train the stock-out risk model, fit linear regression, and generate knowledge-base
    recommendations.
 6. Tune and evaluate inventory policies with the genetic algorithm.
 7. Build the final report and figures.
@@ -108,7 +112,6 @@ python -m src.segmentation
 python -m src.classical_policy
 python -m src.simulator
 python -m src.risk_model
-python -m src.fuzzy_risk
 python -m src.knowledge_base
 python -m src.ga_optimizer
 python -m src.evaluate
@@ -159,8 +162,7 @@ The following is copied from `outputs/tables/final_results.md`.
 | --- | --- | --- | --- | --- | --- | --- |
 | Rule baseline | 5.46% | 14.91% | 0.244 | 0.666 | 0.357 | 0.181 |
 | LightGBM | 5.46% | 4.25% | 0.691 | 0.538 | 0.605 | 0.654 |
-| Fuzzy engine | 5.46% | 7.72% | 0.297 | 0.420 | 0.348 | 0.324 |
-| Hybrid fuzzy | 5.46% | 4.39% | 0.621 | 0.500 | 0.554 | 0.565 |
+| Linear regression | 5.46% | 12.34% | 0.270 | 0.610 | 0.374 | 0.328 |
 
 > Interpretation: LightGBM had the highest PR-AUC (0.654) with F1 0.605 at an alert rate of 4.25%.
 

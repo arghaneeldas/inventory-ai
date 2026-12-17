@@ -396,6 +396,7 @@ def _render_risk(
 ) -> None:
 
     st.subheader("Item risk and recommended action")
+    st.caption("Linear regression estimates the risk of running out in the next 7 days. Scores are on a 0–100 scale, not calibrated probabilities.")
     frame = recommendations.sort_values("risk_score", ascending=False).reset_index(drop=True)
     simple = frame[["id", "risk_label", "risk_score", "actions"]]
     styled = simple.style.apply(_risk_style, axis=1).format({"risk_score": "{:.1f}"})

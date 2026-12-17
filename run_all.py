@@ -140,17 +140,12 @@ def build_pipeline(config: dict) -> tuple[PipelineStep, ...]:
             ),
         ),
         PipelineStep(
-            "Fuzzy risk membership functions",
-            "src.fuzzy_risk",
-            (f"{figures}/fuzzy_membership_functions.png",),
-        ),
-        PipelineStep(
-            "Fuzzy evaluation and knowledge base",
+            "Linear regression evaluation and knowledge base",
             "src.knowledge_base",
             (
                 f"{tables}/risk_metrics.csv",
                 f"{tables}/kb_recommendations.csv",
-                f"{models}/fuzzy_risk_engine.joblib",
+                f"{models}/linear_risk.joblib",
                 f"{figures}/risk_precision_recall.png",
                 f"{figures}/risk_confusion_matrix.png",
             ),

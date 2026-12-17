@@ -14,7 +14,7 @@ College integrated project (CSE), assessed under two courses:
 
 Final review (Review 3) on **Dec 18, 2026**: testing, evaluation, final dashboard demo.
 
-**Pipeline:** data → cleaning → features → demand forecast → stock-out risk (ML + knowledge base + fuzzy logic) → reorder optimization (classical formulas vs genetic algorithm) → Streamlit dashboard.
+**Pipeline:** data → cleaning → features → demand forecast → stock-out risk (ML + knowledge base + linear regression) → reorder optimization (classical formulas vs genetic algorithm) → Streamlit dashboard.
 
 **Research question:** Does a genetic-algorithm-optimized reorder policy beat classical ROP + EOQ on total cost and fill rate in simulation?
 
@@ -101,7 +101,7 @@ inventory-ai/
 │   ├── risk_model.py      stock-out classifier
 │   ├── segmentation.py    ABC-XYZ + K-means + PCA
 │   ├── knowledge_base.py
-│   ├── fuzzy_risk.py
+│   ├── linear_risk.py
 │   ├── ga_optimizer.py
 │   └── evaluate.py        runs the final comparison, writes tables + figures
 ├── app/
@@ -111,7 +111,7 @@ inventory-ai/
     ├── test_features_no_leakage.py
     ├── test_classical_policy.py
     ├── test_knowledge_base.py
-    ├── test_fuzzy_risk.py
+    ├── test_linear_risk.py
     └── test_simulator.py
 ```
 
@@ -127,7 +127,6 @@ pyyaml
 scikit-learn>=1.3
 lightgbm>=4.0
 statsmodels
-scikit-fuzzy
 pygad>=3.0
 shap
 streamlit
@@ -172,7 +171,6 @@ inventory:
   review_period_days: 1
 risk:
   stockout_window_days: 7        # label = 1 if simulated stock hits 0 in next 7 days
-  alert_threshold: 70            # fuzzy risk 0-100
 ga:
   generations: 60
   population: 30
@@ -291,19 +289,11 @@ Write a small forward-chaining inference engine in pure Python (no external rule
   5. `RiskLevel(p, CRITICAL) ∧ Class(p, A) → ExpediteOrder(p)`
   6. `RiskLevel(p, CRITICAL) ∨ RiskLevel(p, HIGH) → Alert(p)`
   7. `Stock(p) > 3 × EOQ(p) ∧ Class(p, C) → FlagOverstock(p)`
-- Unit tests for each rule and for chaining (rule 5 must fire only after the fuzzy engine sets risk level).
+- Unit tests for each rule and for chaining (rule 5 must fire only after the linear model sets risk level).
 
-### 6.12 `fuzzy_risk.py` (Fuzzy logic — Mamdani, scikit-fuzzy)
-- Inputs (antecedents):
-  - `days_of_cover` 0–30 → LOW / MEDIUM / HIGH
-  - `demand_trend` = forecast next 7 days / last 28-day avg, 0–3 → FALLING / STABLE / RISING
-  - `supplier_delay` = supplier risk 0–1 → UNLIKELY / POSSIBLE / LIKELY
-- Output (consequent): `risk` 0–100 → LOW / MEDIUM / HIGH / CRITICAL
-- Triangular/trapezoidal membership functions; centroid defuzzification.
-- At least 9 rules, e.g. `IF days_of_cover LOW AND demand_trend RISING AND supplier_delay LIKELY THEN risk CRITICAL`; `IF days_of_cover HIGH AND demand_trend FALLING THEN risk LOW`.
-- Function `score(days_of_cover, demand_trend, supplier_delay) -> (risk_value, risk_label)`; vectorised wrapper for a DataFrame.
-- Save membership function plots to `outputs/figures/`.
-- Tests: extreme inputs give expected labels; output always in 0–100.
+### 6.12 Linear regression
+
+Fit a linear model on simulated seven-day stock-out labels. Select a cutoff on later validation days, then evaluate on the held-out window.
 
 ### 6.13 `ga_optimizer.py` (Search / optimization — genetic algorithm, pygad)
 - Optimise policy **per K-means cluster** (keeps genes small): genes per cluster = `[z, q_mult]`, where s = d_bar·L + z·σ·√L and Q = q_mult × EOQ.
@@ -326,7 +316,7 @@ Runs everything end-to-end from saved artifacts and writes:
 Reads only saved artifacts (fast). Sidebar: store, item search, cluster filter. Pages (use `st.tabs` or multipage):
 1. **Overview** — KPI tiles: forecast WAPE, fill rate, total cost (classical vs GA), # critical alerts.
 2. **Forecast** — actual vs forecast with q10–q90 band for selected item; SHAP explanation ("+12 units: SNAP day").
-3. **Risk & Alerts** — table of items with fuzzy risk score + label, classifier probability; colour by level; click item → **"Why?" panel showing the knowledge-base inference trace**.
+3. **Risk & Alerts** — table of items with linear risk score + label, classifier probability; colour by level; click item → **"Why?" panel showing the knowledge-base inference trace**.
 4. **Reorder recommendations** — item, current stock, ROP, recommended qty, reason; **Download CSV** button (purchase order export).
 5. **What-if simulator** — sliders: lead-time multiplier, service level, demand spike %, supplier delay days → rerun simulator for selected item/cluster and show stock-outs + cost live.
 6. **Policy comparison** — classical vs GA table + charts.
@@ -339,7 +329,7 @@ Run with `streamlit run app/dashboard.py`.
 - `test_features_no_leakage.py`: changing sales on day t must not change features on day ≤ t (for the shifted features).
 - `test_classical_policy.py`: ROP worked example = 130; EOQ formula.
 - `test_simulator.py`: zero demand → no stock-outs; infinite stock → fill rate 1.0.
-- `test_knowledge_base.py`, `test_fuzzy_risk.py` as above.
+- `test_knowledge_base.py`, `test_linear_risk.py` as above.
 
 ### 6.17 README.md
 Setup (venv + `pip install -r requirements.txt`), how to download data, run order, how to launch dashboard, results summary table (filled from `outputs/tables`), assumptions & limitations.
@@ -390,8 +380,8 @@ streamlit run app/dashboard.py
 **Step 8 — Segmentation**
 > Implement src/segmentation.py (6.10). Show the chosen k, silhouette score and ABC-XYZ vs cluster cross-tab.
 
-**Step 9 — Knowledge base + fuzzy engine**
-> Implement src/knowledge_base.py (6.11) and src/fuzzy_risk.py (6.12) with tests. Show an example inference trace for one high-risk item.
+**Step 9 — Knowledge base + linear model**
+> Implement src/knowledge_base.py (6.11) and src/linear_risk.py (6.12) with tests. Show an example inference trace for one high-risk item.
 
 **Step 10 — Genetic algorithm**
 > Implement src/ga_optimizer.py (6.13). Tune on ga_tune window, evaluate on policy_eval window, and show the convergence plot path and comparison with classical policy.
@@ -409,5 +399,5 @@ streamlit run app/dashboard.py
 
 ## 9. Viva notes (for the students, Copilot can ignore)
 - AI framing (PEAS): Performance = fill rate, holding cost, stock-outs; Environment = store with uncertain demand/lead time; Actuators = reorder decisions; Sensors = sales, stock, calendar, prices, shipments. Environment is partially observable, stochastic, sequential, dynamic.
-- AI concepts used: supervised learning (forecast + classifier), knowledge representation & reasoning (forward chaining), fuzzy logic (Mamdani), search/optimization (GA), explainable AI (SHAP).
+- AI concepts used: supervised learning (forecast + classifier), knowledge representation & reasoning (forward chaining), linear regression, search/optimization (GA), explainable AI (SHAP).
 - IDA concepts used: preprocessing, EDA, time series decomposition, ACF/PACF, anomaly detection, K-means, PCA, ABC-XYZ.

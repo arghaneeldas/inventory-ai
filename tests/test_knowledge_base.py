@@ -46,7 +46,7 @@ def test_rule_4_increases_safety_stock_for_risky_supplier() -> None:
     assert _fired(trace, 4)
 
 
-def test_rule_5_requires_fuzzy_engine_critical_fact_to_chain() -> None:
+def test_rule_5_requires_linear_engine_critical_fact_to_chain() -> None:
     _, preexisting_level_trace = infer({
         "abc": "A",
         "risk_level": "CRITICAL",
@@ -55,7 +55,7 @@ def test_rule_5_requires_fuzzy_engine_critical_fact_to_chain() -> None:
 
     inferred, trace = infer({
         "abc": "A",
-        "fuzzy_risk_label": "CRITICAL",
+        "linear_risk_label": "CRITICAL",
     })
     assert inferred["risk_level"] == "CRITICAL"
     assert inferred["expedite"] is True

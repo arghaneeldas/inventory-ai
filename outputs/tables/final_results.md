@@ -17,8 +17,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | Rule baseline | 5.46% | 14.91% | 0.244 | 0.666 | 0.357 | 0.181 |
 | LightGBM | 5.46% | 4.25% | 0.691 | 0.538 | 0.605 | 0.654 |
-| Fuzzy engine | 5.46% | 7.72% | 0.297 | 0.420 | 0.348 | 0.324 |
-| Hybrid fuzzy | 5.46% | 4.39% | 0.621 | 0.500 | 0.554 | 0.565 |
+| Linear regression | 5.46% | 12.34% | 0.270 | 0.610 | 0.374 | 0.328 |
 
 > Interpretation: LightGBM had the highest PR-AUC (0.654) with F1 0.605 at an alert rate of 4.25%.
 

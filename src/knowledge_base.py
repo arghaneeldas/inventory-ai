@@ -34,20 +34,14 @@ from sklearn.metrics import (
 
 from src.classical_policy import calculate_classical_policy
 from src.config import PROJECT_ROOT, load_config
-from src.fuzzy_risk import (
-    build_fuzzy_inputs,
-    model_spec,
-    save_membership_plots,
-    score_dataframe,
-)
+from src.linear_risk import train, score, levels
+
 from src.lead_time import load_shipping_data
 from src.risk_model import (
-    RISK_FEATURES,
     add_stockout_labels,
     build_risk_features,
 )
 from src.simulator import simulate
-
 
 LOGGER = logging.getLogger(__name__)
 
@@ -57,7 +51,6 @@ class Fact:
 
     attribute: str
     value: Any
-
 
 @dataclass(frozen=True)
 class Rule:
@@ -69,14 +62,12 @@ class Rule:
     text: str
     fol: str
 
-
 def _set_fact(facts: dict[str, Any], key: str, value: Any) -> bool:
     """Add a fact only when it contributes new information."""
     if facts.get(key) == value:
         return False
     facts[key] = value
     return True
-
 
 def _add_action(facts: dict[str, Any], action: str) -> bool:
     actions = facts.setdefault("actions", [])
@@ -85,12 +76,10 @@ def _add_action(facts: dict[str, Any], action: str) -> bool:
     actions.append(action)
     return True
 
-
 def _pending_order(facts: Mapping[str, Any]) -> bool:
     return bool(facts.get("pending_order", False)) or float(
         facts.get("pending_quantity", 0) or 0
     ) > 0
-
 
 def _conclude_action(
     facts: dict[str, Any],
@@ -102,12 +91,10 @@ def _conclude_action(
     action_added = _add_action(facts, action)
     return changed or action_added
 
-
 def _service_level_conclusion(facts: dict[str, Any]) -> bool:
     service_level = {"A": 0.98, "B": 0.95, "C": 0.90}[str(facts["abc"]).upper()]
     changed = _set_fact(facts, "service_level", service_level)
     return _add_action(facts, f"ServiceLevel={service_level:.2f}") or changed
-
 
 def _rule(
     number: int,
@@ -118,7 +105,6 @@ def _rule(
     fol: str,
 ) -> Rule:
     return Rule(f"Rule {number}: {title}", condition, conclusion, text, fol)
-
 
 RULES: tuple[Rule, ...] = (
     _rule(
@@ -175,13 +161,13 @@ RULES: tuple[Rule, ...] = (
         5,
         "Expedite critical A-class item",
         lambda f: (
-            str(f.get("fuzzy_risk_label", "")).upper() == "CRITICAL"
+            str(f.get("linear_risk_label", "")).upper() == "CRITICAL"
             and str(f.get("risk_level", "")).upper() == "CRITICAL"
             and str(f.get("abc", "")).upper() == "A"
             and not f.get("expedite", False)
         ),
         lambda f: _conclude_action(f, "expedite", True, "Expedite"),
-        "Fuzzy risk is CRITICAL and the item is class A; expedite its order.",
+        "Linear risk is CRITICAL and the item is class A; expedite its order.",
         "RiskLevel(p,CRITICAL) AND Class(p,A) -> ExpediteOrder(p)",
     ),
     _rule(
@@ -208,23 +194,22 @@ RULES: tuple[Rule, ...] = (
     ),
 )
 
-FUZZY_BRIDGE = Rule(
-    name="Fuzzy bridge: copy engine label to risk level",
+LINEAR_BRIDGE = Rule(
+    name="Linear bridge: copy engine label to risk level",
     condition=lambda f: (
-        str(f.get("fuzzy_risk_label", "")).upper()
+        str(f.get("linear_risk_label", "")).upper()
         in {"LOW", "MEDIUM", "HIGH", "CRITICAL"}
         and str(f.get("risk_level", "")).upper()
-        != str(f.get("fuzzy_risk_label", "")).upper()
+        != str(f.get("linear_risk_label", "")).upper()
     ),
     conclusion=lambda f: _set_fact(
         f,
         "risk_level",
-        str(f["fuzzy_risk_label"]).upper(),
+        str(f["linear_risk_label"]).upper(),
     ),
-    text="Make the fuzzy engine's label available to downstream risk rules.",
-    fol="FuzzyRiskLabel(p,r) -> RiskLevel(p,r)",
+    text="Make the linear engine's label available to downstream risk rules.",
+    fol="LinearRiskLabel(p,r) -> RiskLevel(p,r)",
 )
-
 
 def infer(
     facts: Mapping[str, Any] | Iterable[Fact],
@@ -243,7 +228,7 @@ def infer(
 
     trace: list[str] = []
     fired: set[str] = set()
-    rules = (FUZZY_BRIDGE, *RULES)
+    rules = (LINEAR_BRIDGE, *RULES)
     while True:
         changed = False
         for rule in rules:
@@ -256,18 +241,15 @@ def infer(
         if not changed:
             return inferred, trace
 
-
 def facts_from_mapping(values: Mapping[str, Any]) -> list[Fact]:
     """Convert an item attribute mapping into explicit facts."""
     return [Fact(key, value) for key, value in values.items()]
 
-
 def _save_risk_figures(
     labels: np.ndarray,
-    fuzzy_scores: np.ndarray,
-    fuzzy_alerts: np.ndarray,
-    hybrid_scores: np.ndarray,
-    hybrid_alerts: np.ndarray,
+    linear_scores: np.ndarray,
+    linear_alerts: np.ndarray,
+
     classifier_scores: np.ndarray,
     classifier_alerts: np.ndarray,
     rule_alerts: np.ndarray,
@@ -276,8 +258,8 @@ def _save_risk_figures(
     """Save combined precision-recall and alert confusion-matrix figures."""
     fig, ax = plt.subplots(figsize=(7, 5))
     for name, scores in (
-        ("Fuzzy engine", fuzzy_scores),
-        ("Hybrid fuzzy", hybrid_scores),
+        ("Linear regression", linear_scores),
+
         ("LightGBM", classifier_scores),
         ("Rule baseline", rule_alerts.astype(float)),
     ):
@@ -295,11 +277,11 @@ def _save_risk_figures(
     fig.savefig(figures_dir / "risk_precision_recall.png", dpi=150)
     plt.close(fig)
 
-    fig, axes = plt.subplots(2, 2, figsize=(10, 8))
+    fig, axes = plt.subplots(1, 3, figsize=(13, 4))
     image = None
     for ax, (name, alerts) in zip(axes.flat, (
-        ("Fuzzy engine", fuzzy_alerts),
-        ("Hybrid fuzzy", hybrid_alerts),
+        ("Linear regression", linear_alerts),
+
         ("LightGBM", classifier_alerts),
         ("Rule baseline", rule_alerts),
     )):
@@ -324,7 +306,6 @@ def _save_risk_figures(
     )
     plt.close(fig)
 
-
 def _metric_row(
     name: str,
     labels: np.ndarray,
@@ -343,7 +324,6 @@ def _metric_row(
         "threshold": threshold,
     }
 
-
 def _best_f1_threshold(labels: np.ndarray, scores: np.ndarray) -> float:
     """Choose the observed score threshold with best validation F1."""
     precision, recall, thresholds = precision_recall_curve(labels, scores)
@@ -358,16 +338,15 @@ def _best_f1_threshold(labels: np.ndarray, scores: np.ndarray) -> float:
     )
     return float(thresholds[int(np.argmax(f1_values))])
 
-
 def _build_recommendations(
     daily: pd.DataFrame,
     policy: pd.DataFrame,
     segments: pd.DataFrame,
     profiles: pd.DataFrame,
     model: Any,
-    shipping_data: pd.DataFrame,
+    threshold: float,
 ) -> tuple[pd.DataFrame, list[tuple[str, dict[str, Any], list[str]]]]:
-    """Infer last-day recommendations from simulator, policy, segment, and fuzzy facts."""
+    """Infer last-day recommendations from simulator, policy, segment, and linear facts."""
     last_day = int(daily["d_num"].max())
     state = daily.loc[daily["d_num"] == last_day].copy()
     missing_policy_columns = [
@@ -394,13 +373,9 @@ def _build_recommendations(
         how="left",
         validate="many_to_one",
     )
-    ml_probability = model.predict_proba(state[RISK_FEATURES])[:, 1]
-    fuzzy_inputs = build_fuzzy_inputs(state, ml_probability, shipping_data)
-    fuzzy = score_dataframe(fuzzy_inputs)
-    state["fuzzy_risk_score"] = fuzzy["risk_score"].to_numpy()
-    state["fuzzy_risk_label"] = fuzzy["risk_label"].to_numpy()
-    state["hybrid_risk_score"] = fuzzy["hybrid_score"].to_numpy()
-    state["hybrid_risk_label"] = fuzzy["hybrid_label"].to_numpy()
+    scores = score(model, state)
+    state["linear_risk_score"] = scores * 100
+    state["linear_risk_label"] = levels(scores, threshold)
 
     records = []
     critical_a_traces = []
@@ -426,8 +401,8 @@ def _build_recommendations(
                 else "Unsegmented"
             ),
             "supplier_risk": float(row.supplier_delay_risk),
-            "fuzzy_risk_score": float(row.hybrid_risk_score),
-            "fuzzy_risk_label": str(row.hybrid_risk_label),
+            "linear_risk_score": float(row.linear_risk_score),
+            "linear_risk_label": str(row.linear_risk_label),
         }
         inferred, trace = infer(facts)
         records.append({
@@ -435,25 +410,24 @@ def _build_recommendations(
             "cluster_name": facts["cluster_name"],
             "abc": facts["abc"] or pd.NA,
             "xyz": facts["xyz"] or pd.NA,
-            "risk_score": facts["fuzzy_risk_score"],
-            "risk_label": facts["fuzzy_risk_label"],
-            "base_fuzzy_risk_label": str(row.fuzzy_risk_label),
+            "risk_score": facts["linear_risk_score"],
+            "risk_label": facts["linear_risk_label"],
+
             "fired_rules": "; ".join(trace),
             "actions": "; ".join(inferred.get("actions", [])),
         })
-        if facts["fuzzy_risk_label"] == "CRITICAL" and facts["abc"] == "A":
+        if facts["linear_risk_label"] == "CRITICAL" and facts["abc"] == "A":
             critical_a_traces.append((facts["id"], facts, trace))
     return pd.DataFrame(records), critical_a_traces
 
-
-def _validation_fuzzy_scores(
+def _validation_linear_scores(
     demand: pd.DataFrame,
     project_config: dict,
     shipping_data: pd.DataFrame,
     calendar_path: Path,
-    model: Any,
-) -> tuple[np.ndarray, pd.DataFrame]:
-    """Rebuild Step 7 validation rows and score both fuzzy engines without test data."""
+) -> tuple[Any, np.ndarray, np.ndarray]:
+    """Fit on earlier days and select the alert cutoff on later validation days."""
+
     validation_window = (1100, 1703)
     train_policy = calculate_classical_policy(
         demand,
@@ -480,13 +454,8 @@ def _validation_fuzzy_scores(
     ].copy()
     if validation.empty:
         raise ValueError("Validation window 1521–1696 contains no labelled rows")
-    ml_probability = model.predict_proba(validation[RISK_FEATURES])[:, 1]
-    inputs = build_fuzzy_inputs(validation, ml_probability, shipping_data)
-    return (
-        validation["stockout_next_7"].to_numpy(dtype=np.int8),
-        score_dataframe(inputs),
-    )
-
+    model = train(labelled)
+    return model, validation["stockout_next_7"].to_numpy(dtype=np.int8), score(model, validation)
 
 def run_step9(config: dict | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Score the held-out risk set and produce last-day knowledge-base recommendations."""
@@ -501,7 +470,6 @@ def run_step9(config: dict | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
 
     daily_path = processed_dir / "classical_simulation_daily.parquet"
     prediction_path = processed_dir / "risk_predictions.parquet"
-    classifier_path = models_dir / "stockout_classifier.joblib"
     policy_path = tables_dir / "classical_policy.csv"
     segments_path = processed_dir / "segments.parquet"
     profiles_path = tables_dir / "segment_profiles.csv"
@@ -511,7 +479,6 @@ def run_step9(config: dict | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
         policy_path,
         segments_path,
         profiles_path,
-        classifier_path,
         processed_dir / "m5_sample.parquet",
     )
     missing = [str(path) for path in required_paths if not path.is_file()]
@@ -526,7 +493,6 @@ def run_step9(config: dict | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     policy = pd.read_csv(policy_path)
     segments = pd.read_parquet(segments_path)
     profiles = pd.read_csv(profiles_path)
-    model = joblib.load(classifier_path)
     shipping = load_shipping_data(project_config)
     calendar_path = (
         PROJECT_ROOT / project_config["paths"]["raw_m5"] / "calendar.csv"
@@ -539,21 +505,10 @@ def run_step9(config: dict | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
         calendar_path,
     )
 
-    validation_labels, validation_scores = _validation_fuzzy_scores(
-        demand,
-        project_config,
-        shipping,
-        calendar_path,
-        model,
+    model, validation_labels, validation_scores = _validation_linear_scores(
+        demand, project_config, shipping, calendar_path
     )
-    fuzzy_threshold = _best_f1_threshold(
-        validation_labels,
-        validation_scores["risk_score"].to_numpy(dtype=np.float64),
-    )
-    hybrid_threshold = _best_f1_threshold(
-        validation_labels,
-        validation_scores["hybrid_score"].to_numpy(dtype=np.float64),
-    )
+    linear_threshold = _best_f1_threshold(validation_labels, validation_scores)
 
     labelled_features = predictions.merge(
         feature_rows,
@@ -562,17 +517,11 @@ def run_step9(config: dict | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
         validate="one_to_one",
         suffixes=("", "_feature"),
     )
-    fuzzy_features = build_fuzzy_inputs(
-        labelled_features,
-        labelled_features["risk_prob"].to_numpy(dtype=np.float64),
-        shipping,
-    )
-    fuzzy_output = score_dataframe(fuzzy_features)
-    fuzzy_scores = fuzzy_output["risk_score"].to_numpy(dtype=np.float32)
-    hybrid_scores = fuzzy_output["hybrid_score"].to_numpy(dtype=np.float32)
+    linear_scores = score(model, labelled_features)
+
     labels = labelled_features["label"].to_numpy(dtype=np.int8)
-    fuzzy_alerts = fuzzy_scores >= fuzzy_threshold
-    hybrid_alerts = hybrid_scores >= hybrid_threshold
+    linear_alerts = linear_scores >= linear_threshold
+
     classifier_scores = labelled_features["risk_prob"].to_numpy(dtype=np.float64)
     classifier_alerts = labelled_features["alert"].to_numpy(dtype=bool)
     rule_alerts = (
@@ -584,88 +533,22 @@ def run_step9(config: dict | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
         )
     )
     metrics_path = tables_dir / "risk_metrics.csv"
-    existing_metrics = pd.read_csv(metrics_path) if metrics_path.exists() else pd.DataFrame()
-    existing_metrics = existing_metrics.loc[
-        ~existing_metrics.get("model", pd.Series(dtype=str)).isin(
-            {"Fuzzy engine", "Hybrid fuzzy"}
-        )
-    ]
-    metrics = pd.concat(
-        [
-            existing_metrics,
-            pd.DataFrame([
-                _metric_row(
-                    "Fuzzy engine",
-                    labels,
-                    fuzzy_alerts,
-                    fuzzy_scores,
-                    fuzzy_threshold,
-                ),
-                _metric_row(
-                    "Hybrid fuzzy",
-                    labels,
-                    hybrid_alerts,
-                    hybrid_scores,
-                    hybrid_threshold,
-                ),
-            ]),
-        ],
-        ignore_index=True,
-    )
+    existing = pd.read_csv(metrics_path)
+    baselines = existing[existing.model.isin(["Rule baseline", "LightGBM"])]
+    result = _metric_row("Linear regression", labels, linear_alerts, linear_scores, linear_threshold)
+    metrics = pd.concat([baselines, pd.DataFrame([result])], ignore_index=True)
     metrics.to_csv(metrics_path, index=False)
-    save_membership_plots(figures_dir)
-    _save_risk_figures(
-        labels,
-        fuzzy_scores,
-        fuzzy_alerts,
-        hybrid_scores,
-        hybrid_alerts,
-        classifier_scores,
-        classifier_alerts,
-        rule_alerts,
-        figures_dir,
-    )
-
-    model_path = models_dir / "fuzzy_risk_engine.joblib"
-    joblib.dump(model_spec(), model_path)
-
+    _save_risk_figures(labels, linear_scores, linear_alerts, classifier_scores,
+                       classifier_alerts, rule_alerts, figures_dir)
+    joblib.dump({"model": model, "threshold": linear_threshold},
+                models_dir / "linear_risk.joblib")
     recommendations, critical_a_traces = _build_recommendations(
-        feature_rows,
-        policy,
-        segments,
-        profiles,
-        model,
-        shipping,
+        feature_rows, policy, segments, profiles, model, linear_threshold,
     )
     recommendations_path = tables_dir / "kb_recommendations.csv"
     recommendations.to_csv(recommendations_path, index=False)
-
-    LOGGER.info(
-        "Fuzzy evaluation rows=%d; test positive rate=%.4f; validation rows=%d",
-        len(labelled_features),
-        labels.mean(),
-        len(validation_labels),
-    )
-    LOGGER.info(
-        "Validation-selected alert thresholds: Fuzzy engine=%.6f, Hybrid fuzzy=%.6f",
-        fuzzy_threshold,
-        hybrid_threshold,
-    )
-    LOGGER.info(
-        "Last-day base fuzzy risk labels:\n%s",
-        recommendations["base_fuzzy_risk_label"].value_counts().reindex(
-            ["LOW", "MEDIUM", "HIGH", "CRITICAL"],
-            fill_value=0,
-        ).to_string(),
-    )
-    LOGGER.info(
-        "Last-day Hybrid risk labels:\n%s",
-        recommendations["risk_label"].value_counts().reindex(
-            ["LOW", "MEDIUM", "HIGH", "CRITICAL"],
-            fill_value=0,
-        ).to_string(),
-    )
     LOGGER.info("Risk metrics:\n%s", metrics.to_string(index=False))
+
     LOGGER.info("Saved risk metrics to %s", metrics_path)
     LOGGER.info("Saved knowledge-base recommendations to %s", recommendations_path)
     if critical_a_traces:
@@ -674,7 +557,7 @@ def run_step9(config: dict | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
         LOGGER.info("Initial facts: %s", facts)
         for rule_name in trace:
             rule = next(
-                (rule for rule in (FUZZY_BRIDGE, *RULES) if rule.name == rule_name),
+                (rule for rule in (LINEAR_BRIDGE, *RULES) if rule.name == rule_name),
                 None,
             )
             LOGGER.info(
@@ -690,11 +573,9 @@ def run_step9(config: dict | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     LOGGER.info("Step 9 runtime: %.2f seconds", time.perf_counter() - started)
     return metrics, recommendations
 
-
 def main() -> None:
-    """Run fuzzy evaluation and forward-chaining recommendations."""
+    """Run linear evaluation and forward-chaining recommendations."""
     run_step9()
-
 
 if __name__ == "__main__":
     main()
