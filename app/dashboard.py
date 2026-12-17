@@ -264,9 +264,9 @@ def _render_overview(
     st.subheader("Store inventory snapshot")
     columns = st.columns(4)
     columns[0].metric(
-        "LightGBM forecast WAPE",
-        f"{lgbm_wape:.3f}",
-        f"{ma28_wape - lgbm_wape:.3f} better than MA28",
+        "Forecast error",
+        f"{lgbm_wape:.1%}",
+        help="Total absolute error divided by total demand. Lower is better.",
     )
     columns[2].metric(
         f"{best_fill_policy['policy']} fill rate",
@@ -326,9 +326,9 @@ def _render_overview(
         st.plotly_chart(_plot_forecast(item_forecast), width="stretch")
     with alert_col, st.container(border=True):
         st.subheader("Priority stock-out alerts")
-        alert_columns = ["id", "risk_score", "risk_label", "cluster_name", "actions"]
+        alert_columns = ["id", "risk_label", "actions"]
         st.dataframe(
-            top_alerts[alert_columns].head(8),
+            top_alerts[alert_columns].head(5).set_axis(["Item", "Risk", "Action"], axis=1),
             width="stretch",
             hide_index=True,
         )
@@ -345,26 +345,32 @@ def _render_forecast(
     item_ids = sorted(forecasts["id"].astype(str).unique())
     item_id = st.selectbox("Forecast item", item_ids, key="forecast_item")
     frame = forecasts.loc[forecasts["id"].astype(str) == item_id]
+    left, right = st.columns(2)
+    left.metric("Forecast units", f"{frame.y_pred.sum():,.0f}")
+    right.metric("Actual units", f"{frame.y_true.sum():,.0f}")
+    st.caption("Totals cover the dates shown. The shaded band shows the forecast range.")
     st.plotly_chart(_plot_forecast(frame), width="stretch")
-    st.subheader("Forecast model performance")
-    st.dataframe(
-        forecast_metrics.style.format({
-            "daily_wape": "{:.3f}",
-            "rmse": "{:.3f}",
-            "weekly_total_wape": "{:.3f}",
-            "bias": "{:.3f}",
-            "q10_q90_coverage": "{:.1%}",
-        }),
-        width="stretch",
-        hide_index=True,
-    )
-    importance_col, shap_col = st.columns(2)
-    with importance_col:
-        st.subheader("Feature importance")
-        st.image(load_figure("feature_importance.png"), width="stretch")
-    with shap_col:
-        st.subheader("SHAP summary")
-        st.image(load_figure("shap_summary.png"), width="stretch")
+
+    with st.expander("Model scores and forecast drivers"):
+        st.dataframe(
+            forecast_metrics.style.format({
+                "daily_wape": "{:.3f}",
+                "rmse": "{:.3f}",
+                "weekly_total_wape": "{:.3f}",
+                "bias": "{:.3f}",
+                "q10_q90_coverage": "{:.1%}",
+            }),
+            width="stretch",
+            hide_index=True,
+        )
+        importance_col, shap_col = st.columns(2)
+        with importance_col:
+            st.subheader("Feature importance")
+            st.image(load_figure("feature_importance.png"), width="stretch")
+        with shap_col:
+            st.subheader("SHAP summary")
+            st.image(load_figure("shap_summary.png"), width="stretch")
+
 
 
 def _risk_style(row: pd.Series) -> list[str]:
@@ -388,34 +394,18 @@ def _render_risk(
     recommendations: pd.DataFrame,
     risk_metrics: pd.DataFrame,
 ) -> None:
-    st.subheader("Stock-out model performance")
-    model_columns = ["model", "alert_rate", "precision", "recall", "f1", "pr_auc"]
-    st.dataframe(
-        risk_metrics[model_columns].style.format({
-            "alert_rate": "{:.1%}",
-            "precision": "{:.3f}",
-            "recall": "{:.3f}",
-            "f1": "{:.3f}",
-            "pr_auc": "{:.3f}",
-        }),
-        width="stretch",
-        hide_index=True,
-    )
+
     st.subheader("Item risk and recommended action")
     frame = recommendations.sort_values("risk_score", ascending=False).reset_index(drop=True)
-    styled = frame.style.apply(_risk_style, axis=1)
-    st.dataframe(styled, width="stretch", hide_index=True)
+    simple = frame[["id", "risk_label", "risk_score", "actions"]]
+    styled = simple.style.apply(_risk_style, axis=1).format({"risk_score": "{:.1f}"})
+    st.dataframe(styled, width="stretch", hide_index=True, height=290,
+                 column_config={"id": "Item", "risk_label": "Risk", "risk_score": "Score / 100", "actions": "Action"})
 
     item_ids = frame["id"].astype(str).tolist()
-    selected_id = st.selectbox("Select an item for its Why? panel", item_ids, key="risk_item")
+    selected_id = st.selectbox("Review an item", item_ids, key="risk_item")
     item = frame.loc[frame["id"].astype(str) == selected_id].iloc[0]
-    st.subheader(f"Why? — {selected_id}")
-    st.write(
-        f"Risk: **{item['risk_label']}** "
-        f"({float(item['risk_score']):.1f}/100), "
-        f"segment **{item['cluster_name']}**, ABC **{item['abc']}**, "
-        f"XYZ **{item['xyz']}**."
-    )
+    st.write(f"**{item['risk_label']}** risk · {float(item['risk_score']):.1f}/100 · {item['cluster_name']}")
     fired_rules = [
         rule.strip()
         for rule in str(item["fired_rules"]).split(";")
@@ -426,19 +416,28 @@ def _render_risk(
         for action in str(item["actions"]).split(";")
         if action.strip()
     ]
-    with st.expander("Saved KB trace and actions", expanded=True):
-        st.markdown("**Fired rules**")
+    if actions:
+        st.info(" · ".join(actions))
+    with st.expander("Why was this item flagged?"):
+        st.markdown("**Rules that matched**")
         if fired_rules:
             for rule in fired_rules:
                 st.markdown(f"- {rule}")
         else:
             st.write("No fired-rule trace was saved for this item.")
-        st.markdown("**Recommended actions**")
-        if actions:
-            for action in actions:
-                st.markdown(f"- {action}")
-        else:
-            st.write("No actions were saved for this item.")
+    with st.expander("Alert model performance"):
+        model_columns = ["model", "alert_rate", "precision", "recall", "f1", "pr_auc"]
+        st.dataframe(
+            risk_metrics[model_columns].style.format({
+                "alert_rate": "{:.1%}",
+                "precision": "{:.3f}",
+                "recall": "{:.3f}",
+                "f1": "{:.3f}",
+                "pr_auc": "{:.3f}",
+            }),
+            width="stretch",
+            hide_index=True,
+        )
 
 
 def _render_reorder_list(
@@ -471,7 +470,10 @@ def _render_reorder_list(
         "Q",
         "recommended_action",
     ]
-    st.dataframe(reorder[columns], width="stretch", hide_index=True)
+    simple = reorder[["id", "risk_label", "current_stock", "ROP", "Q", "recommended_action"]].copy()
+    simple.columns = ["Item", "Risk", "Stock", "Reorder at", "Order size", "Action"]
+    st.caption("Simulated units. Review the suggested order size when stock reaches the reorder level.")
+    st.dataframe(simple.round(1), width="stretch", hide_index=True)
     csv = reorder[columns].to_csv(index=False).encode("utf-8")
     st.download_button(
         "Download reorder list CSV",
@@ -618,9 +620,9 @@ def _render_what_if() -> None:
     profiles = load_table("segment_profiles.csv")
     cluster_names = sorted(profiles["cluster_name"].astype(str).unique())
     options = ["All clusters", "Unsegmented", *cluster_names]
-    cluster_name = st.selectbox("Cluster", options, key="whatif_cluster")
-    col1, col2 = st.columns(2)
-    with col1:
+    cluster_name = st.selectbox("Product group", options, key="whatif_cluster")
+
+    with st.expander("Advanced supplier and service settings"):
         lead_multiplier = st.slider(
             "Lead-time multiplier",
             min_value=0.5,
@@ -635,9 +637,9 @@ def _render_what_if() -> None:
             value=float(CONFIG["inventory"]["target_service_level"]),
             step=0.01,
         )
-    with col2:
+    with st.container():
         demand_spike = st.slider(
-            "Demand spike (%)",
+            "Demand change (%)",
             min_value=-30,
             max_value=50,
             value=0,
@@ -650,7 +652,7 @@ def _render_what_if() -> None:
             value=0,
             step=1,
         )
-    with st.spinner("Running cached policy-evaluation simulations..."):
+    with st.spinner("Comparing scenarios..."):
         default, scenario, elapsed = _run_what_if(
             cluster_name,
             lead_multiplier,
@@ -658,57 +660,66 @@ def _render_what_if() -> None:
             demand_spike,
             extra_delay,
         )
-    st.caption(f"Simulation computation time: {elapsed:.2f} seconds")
+
     comparison = pd.DataFrame(
         [
             {"Scenario": "Default", **default},
             {"Scenario": "What-if", **scenario},
         ]
     ).set_index("Scenario")
-    st.dataframe(
-        comparison.style.format({
-            "fill_rate": "{:.2%}",
-            "stockout_days": "{:,.0f}",
-            "total_cost": "{:,.2f}",
-        }),
-        width="stretch",
-    )
-    st.caption("The default row uses the same selected cluster and seed as the what-if run.")
+    comparison["fill_rate"] = comparison["fill_rate"].map("{:.1%}".format)
+    comparison["total_cost"] = comparison["total_cost"].map("${:,.2f}".format)
+    st.dataframe(comparison.rename(columns={"fill_rate": "Demand met", "stockout_days": "Item-days out of stock", "total_cost": "Cost"}), width="stretch")
+    st.caption("Both rows use the same product group. Compare cost and the share of demand met.")
 
 
 def _render_policies(policies: pd.DataFrame) -> None:
     display = policies.copy()
     display["fill_rate_mean"] = display["fill_rate_mean"].map(lambda value: f"{value:.2%}")
     display["total_cost_mean"] = display["total_cost_mean"].map(lambda value: f"{value:,.2f}")
-    st.dataframe(display, width="stretch", hide_index=True)
-    for image_name, caption in [
-        ("final_policy_cost_breakdown.png", "Cost breakdown"),
-        ("final_fill_rate_vs_cost.png", "Fill rate vs total cost"),
-        ("ga_convergence.png", "GA convergence"),
-    ]:
-        st.image(load_figure(image_name), caption=caption, width="stretch")
+    summary = display[["policy", "fill_rate_mean", "total_cost_mean"]].copy()
+    summary.columns = ["Ordering method", "Demand met", "Total cost ($)"]
+    st.dataframe(summary, hide_index=True, width="stretch")
+    cheapest = policies.loc[policies.total_cost_mean.idxmin()]
+    st.info(f"{cheapest.policy} had the lowest simulated cost and met {cheapest.fill_rate_mean:.1%} of demand.")
+    with st.expander("Detailed costs and optimization charts"):
+        st.dataframe(display, width="stretch", hide_index=True)
+        for image_name, caption in [
+            ("final_policy_cost_breakdown.png", "Cost breakdown"),
+            ("final_fill_rate_vs_cost.png", "Fill rate vs total cost"),
+            ("ga_convergence.png", "GA convergence"),
+        ]:
+            st.image(load_figure(image_name), caption=caption, width="stretch")
+
 
 
 def _render_segments(
     segments: pd.DataFrame,
     profiles: pd.DataFrame,
 ) -> None:
-    left, right = st.columns(2)
-    with left:
-        st.image(
-            load_figure("segment_clusters_pca.png"),
-            caption="PCA clusters",
-            width="stretch",
-        )
-    with right:
-        st.image(
-            load_figure("abc_xyz_heatmap.png"),
-            caption="ABC × XYZ item counts",
-            width="stretch",
-        )
-    st.subheader("Cluster profiles")
-    st.dataframe(profiles, width="stretch", hide_index=True)
-    st.caption(f"Segment assignments available for {segments['id'].nunique():,} items.")
+    summary = profiles[["cluster_name", "item_count", "mean_daily_demand", "pct_zero_days"]].copy()
+    summary["pct_zero_days"] = summary["pct_zero_days"].map("{:.0%}".format)
+    summary.columns = ["Group", "Items", "Daily units per item", "Days without sales"]
+    st.dataframe(summary.round(2), hide_index=True, width="stretch")
+    st.caption("Groups with more days without sales may need smaller, less frequent orders.")
+    with st.expander("Detailed group statistics and charts"):
+        left, right = st.columns(2)
+        with left:
+            st.image(
+                load_figure("segment_clusters_pca.png"),
+                caption="PCA clusters",
+                width="stretch",
+            )
+        with right:
+            st.image(
+                load_figure("abc_xyz_heatmap.png"),
+                caption="ABC × XYZ item counts",
+                width="stretch",
+            )
+        st.subheader("Cluster profiles")
+        st.dataframe(profiles, width="stretch", hide_index=True)
+        st.caption(f"Segment assignments available for {segments['id'].nunique():,} items.")
+
 
 
 def _render_eda() -> None:
@@ -729,11 +740,9 @@ def _render_eda() -> None:
         ("price_demand_FOODS_3_005.png", "Price vs demand — item 005"),
         ("price_demand_FOODS_3_006.png", "Price vs demand — item 006"),
     ]
-    for index in range(0, len(figures), 2):
-        columns = st.columns(2)
-        for column, (filename, caption) in zip(columns, figures[index:index + 2]):
-            with column:
-                st.image(load_figure(filename), caption=caption, width="stretch")
+    charts = {caption: filename for filename, caption in figures}
+    choice = st.selectbox("Choose a chart", list(charts))
+    st.image(load_figure(charts[choice]), caption=choice, width="stretch")
 
 
 SHOP_DATA = Path(__file__).resolve().parents[1] / "data/raw/dataco/DataCoSupplyChainDataset.csv"
@@ -779,13 +788,13 @@ def _render_shop():
     st.subheader("Top five products by units shipped")
     st.dataframe(units.head(5).to_frame("Units shipped").rename_axis("Product"))
 
-    st.subheader("Restocking · How much should I order?")
+    st.subheader("How much should I order?")
     st.caption("Enter your own stock counts. The dataset has no live stock levels.")
     product = st.selectbox("Product", units.index)
     st.write(f"{units[product]:,} units shipped in the dataset.")
     left, right = st.columns(2)
     stock = left.number_input("In stock", min_value=0, value=None, step=1, key="stock-" + product)
-    target = right.number_input("Stock you want", min_value=0, value=None, step=1, key="target-" + product)
+    target = right.number_input("Target stock", min_value=0, value=None, step=1, key="target-" + product)
     if stock is not None and target is not None:
         if target > stock:
             st.success(f"Order {target - stock:,} more units of {product}.")
@@ -803,7 +812,7 @@ def main() -> None:
     _apply_dashboard_style()
 
     sections = {
-        "Executive Overview": (
+        "Overview": (
             "Inventory Control Tower",
             "Forecast performance, stock-out risk, and replenishment outcomes at a glance.",
         ),
@@ -811,29 +820,29 @@ def main() -> None:
             "Shop Supply",
             "Review orders, check delivery delays and plan restocking using DataCo sales.",
         ),
-        "Demand Forecasting AI": (
-            "Demand Forecasting AI",
-            "Explore item-level demand forecasts, uncertainty bands, and model drivers.",
+        "Demand Forecast": (
+            "Demand Forecast",
+            "Compare predicted demand with actual sales for one item.",
         ),
-        "Stock-Out Detection": (
-            "Stock-Out Detection",
-            "Review high-risk items, inspect the rule trace, and prioritize alerts.",
+        "Stock Alerts": (
+            "Stock Alerts",
+            "Check which items could run out and what to do next.",
         ),
-        "Reorder & PO Planner": (
-            "Reorder & PO Planner",
+        "Reorder Planner": (
+            "Reorder Planner",
             "Prioritize replenishment actions and export a ready-to-review reorder list.",
         ),
         "What-if Simulator": (
             "What-if Simulator",
             "Test how demand, service-level, and supplier-delay changes affect inventory.",
         ),
-        "Policy Comparison": (
-            "Policy Comparison",
-            "Compare fill rate, cost, and optimization results across inventory policies.",
+        "Compare Plans": (
+            "Compare Plans",
+            "Compare how much each ordering plan costs and how much demand it meets.",
         ),
-        "Item Segments": (
-            "Item Segments",
-            "Inspect product clusters and ABC × XYZ demand characteristics.",
+        "Product Groups": (
+            "Product Groups",
+            "See which products sell regularly and which sell occasionally.",
         ),
         "Data Explorer": (
             "Data Explorer",
@@ -882,24 +891,24 @@ def main() -> None:
     policy = load_table("classical_policy.csv")
     daily = load_processed_parquet("classical_simulation_daily.parquet")
 
-    if selected_section == "Executive Overview":
+    if selected_section == "Overview":
         _render_overview(
             forecast_metrics,
             policies,
             recommendations,
             forecasts,
         )
-    elif selected_section == "Demand Forecasting AI":
+    elif selected_section == "Demand Forecast":
         _render_forecast(forecasts, forecast_metrics)
-    elif selected_section == "Stock-Out Detection":
+    elif selected_section == "Stock Alerts":
         _render_risk(recommendations, risk_metrics)
-    elif selected_section == "Reorder & PO Planner":
+    elif selected_section == "Reorder Planner":
         _render_reorder_list(recommendations, policy, daily)
     elif selected_section == "What-if Simulator":
         _render_what_if()
-    elif selected_section == "Policy Comparison":
+    elif selected_section == "Compare Plans":
         _render_policies(policies)
-    elif selected_section == "Item Segments":
+    elif selected_section == "Product Groups":
         _render_segments(segments, profiles)
     else:
         _render_eda()
